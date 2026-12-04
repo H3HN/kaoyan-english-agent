@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import {
   BarChart3,
+  Bot,
   BookMarked,
   CalendarCheck,
   MessageSquareText,
@@ -55,6 +56,13 @@ export function GlobalDock() {
   const busy = pendingToday + dueCount
 
   const entries: DockEntry[] = [
+    {
+      to: '/agent',
+      label: '跑一次学习任务',
+      hint: '诊断 → 选题 → 取证 → 结论',
+      icon: Bot,
+      badge: 0,
+    },
     {
       to: '/chat',
       label: '问 Agent',

@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from pathlib import Path
 
@@ -136,6 +137,22 @@ CREATE TABLE IF NOT EXISTS agent_runs (
     tool_trace_json TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+CREATE TABLE IF NOT EXISTS agent_tasks (
+    id TEXT PRIMARY KEY,
+    task_type TEXT NOT NULL,
+    status TEXT NOT NULL,
+    input_json TEXT NOT NULL,
+    steps_json TEXT NOT NULL,
+    result_json TEXT NOT NULL,
+    llm_used INTEGER NOT NULL DEFAULT 0,
+    reason TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    finished_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS ix_agent_tasks_created_at
+ON agent_tasks(created_at DESC);
 
 CREATE TABLE IF NOT EXISTS study_plans (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -319,6 +336,9 @@ def migrate_schema(conn: sqlite3.Connection) -> None:
             "location_status": "TEXT NOT NULL DEFAULT 'unverified'",
             "evidence_note": "TEXT NOT NULL DEFAULT ''",
         },
+        "agent_tasks": {
+            "reason": "TEXT NOT NULL DEFAULT ''",
+        },
     }
     for table, columns in additions.items():
         if not conn.execute(
@@ -334,6 +354,96 @@ def migrate_schema(conn: sqlite3.Connection) -> None:
             if name not in existing:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
     _ensure_unique_passage_slot(conn)
+
+
+def _agent_task_row(row: sqlite3.Row) -> dict:
+    return {
+        "task_id": row["id"],
+        "task_type": row["task_type"],
+        "status": row["status"],
+        "input": json.loads(row["input_json"]),
+        "steps": json.loads(row["steps_json"]),
+        "result": json.loads(row["result_json"]),
+        "llm_used": bool(row["llm_used"]),
+        "reason": row["reason"],
+        "created_at": row["created_at"],
+        "finished_at": row["finished_at"],
+    }
+
+
+def create_agent_task(
+    conn: sqlite3.Connection,
+    *,
+    task_id: str,
+    task_type: str,
+    status: str,
+    input_payload: dict,
+    steps: list[dict],
+    result: dict,
+    llm_used: bool = False,
+    reason: str = "",
+    created_at: str = "",
+    finished_at: str = "",
+) -> None:
+    conn.execute(
+        "INSERT INTO agent_tasks "
+        "(id, task_type, status, input_json, steps_json, result_json, llm_used, reason, created_at, finished_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            task_id,
+            task_type,
+            status,
+            json.dumps(input_payload, ensure_ascii=False),
+            json.dumps(steps, ensure_ascii=False),
+            json.dumps(result, ensure_ascii=False),
+            1 if llm_used else 0,
+            reason,
+            created_at,
+            finished_at,
+        ),
+    )
+    conn.commit()
+
+
+def update_agent_task_steps(
+    conn: sqlite3.Connection, task_id: str, steps: list[dict]
+) -> None:
+    conn.execute(
+        "UPDATE agent_tasks SET steps_json = ? WHERE id = ?",
+        (json.dumps(steps, ensure_ascii=False), task_id),
+    )
+    conn.commit()
+
+
+def list_agent_tasks(
+    conn: sqlite3.Connection, status: str = "", limit: int = 20
+) -> list[dict]:
+    clause = ""
+    params: list = []
+    if status:
+        clause = "WHERE status = ?"
+        params.append(status)
+    rows = conn.execute(
+        f"SELECT * FROM agent_tasks {clause} ORDER BY created_at DESC, id DESC LIMIT ?",
+        (*params, max(1, min(limit, 100))),
+    ).fetchall()
+    return [_agent_task_row(row) for row in rows]
+
+
+def get_agent_task(conn: sqlite3.Connection, task_id: str) -> dict | None:
+    row = conn.execute("SELECT * FROM agent_tasks WHERE id = ?", (task_id,)).fetchone()
+    return _agent_task_row(row) if row else None
+
+
+def find_today_agent_task(
+    conn: sqlite3.Connection, task_type: str, day: str
+) -> dict | None:
+    row = conn.execute(
+        "SELECT * FROM agent_tasks WHERE task_type = ? AND substr(created_at, 1, 10) = ? "
+        "AND status IN ('succeeded', 'degraded') ORDER BY created_at DESC LIMIT 1",
+        (task_type, day),
+    ).fetchone()
+    return _agent_task_row(row) if row else None
 
 
 def init_db() -> None:

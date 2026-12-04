@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import {
   BarChart3,
+  Bot,
   BookMarked,
   BookOpenCheck,
   CalendarCheck,
@@ -35,6 +36,7 @@ const navItems: NavItem[] = [
   { to: '/', label: '首页', icon: LayoutDashboard, end: true, tone: 'home' },
   { to: '/sentence', label: '长难句拆解', icon: ScanText, tone: 'feature', accent: 'blue' },
   { to: '/options', label: '阅读真题训练', icon: Target, tone: 'feature', accent: 'emerald' },
+  { to: '/agent', label: 'Agent 任务台', icon: Bot, tone: 'feature', accent: 'violet' },
   { to: '/chat', label: 'AI 对话', icon: MessageSquareText, tone: 'feature', accent: 'violet' },
   { to: '/plan', label: '学习计划', icon: CalendarCheck, tone: 'feature', accent: 'blue' },
   { to: '/wordbook', label: '我的单词本', icon: BookMarked, tone: 'feature', accent: 'amber' },
@@ -48,6 +50,7 @@ const pageTitles: Record<string, string> = {
   '/sentence': '长难句拆解 · 研英智学',
   '/options': '阅读真题训练 · 研英智学',
   '/library': '资料库 · 研英智学',
+  '/agent': 'Agent 任务台 · 研英智学',
   '/chat': 'AI 对话 · 研英智学',
   '/plan': '学习计划 · 研英智学',
   '/wordbook': '我的单词本 · 研英智学',
@@ -201,7 +204,7 @@ function SidebarContent({
             <span className="text-[10px] text-slate-400">管理员</span>
           </Link>
           <p className="text-[11px] text-slate-500">福大智联 · 2026 秋</p>
-          <p className="mt-1 text-[10px] text-slate-400">v0.3.0 · 前后端分离</p>
+          <p className="mt-1 text-[10px] text-slate-400">v1.0.0-beta · 前后端分离</p>
         </div>
       </div>
     </div>

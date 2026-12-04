@@ -6,6 +6,7 @@ import AdminLayout from './admin/AdminLayout'
 import AdminKnowledgePage from './admin/KnowledgePage'
 import MonitorPage from './admin/MonitorPage'
 import WorkbenchPage from './admin/WorkbenchPage'
+import AgentTaskPage from './pages/AgentTaskPage'
 import ChatPage from './pages/ChatPage'
 import DashboardPage from './pages/DashboardPage'
 import KnowledgePage from './pages/KnowledgePage'
@@ -24,6 +25,7 @@ function StudentShell() {
         <Route path="/sentence" element={<SentencePage />} />
         <Route path="/options" element={<OptionsPage />} />
         <Route path="/library" element={<LibraryPage />} />
+        <Route path="/agent" element={<AgentTaskPage />} />
         <Route path="/chat" element={<ChatPage />} />
         <Route path="/plan" element={<PlanPage />} />
         <Route path="/wordbook" element={<WordbookPage />} />

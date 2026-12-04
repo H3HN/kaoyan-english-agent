@@ -90,6 +90,45 @@ def _sanitize(payload: dict[str, Any] | None) -> dict[str, Any] | None:
     return {"intro": intro[:1200], "sections": sections}
 
 
+def complete_json(
+    system_prompt: str,
+    user_prompt: str,
+    *,
+    max_tokens: int = 1200,
+) -> str | None:
+    """One JSON-mode completion with the shared model configuration.
+
+    Prompt assembly and metric calculation stay in the caller; this helper only
+    returns the raw content. It returns None when no key is configured or the
+    request fails, so callers can degrade without raising.
+    """
+    if not is_configured():
+        return None
+    try:
+        from openai import OpenAI
+
+        client = OpenAI(api_key=API_KEY, base_url=BASE_URL, timeout=50)
+        kwargs: dict[str, Any] = {
+            "model": MODEL,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            "temperature": 0.2,
+            "max_tokens": max_tokens,
+            "response_format": {"type": "json_object"},
+        }
+        try:
+            response = client.chat.completions.create(**kwargs)
+        except Exception:
+            kwargs.pop("response_format", None)
+            response = client.chat.completions.create(**kwargs)
+        return response.choices[0].message.content or ""
+    except Exception as exc:  # noqa: BLE001 - compare degrades without a model
+        logger.warning("LLM compare completion failed: %s", exc)
+        return None
+
+
 def polish_chat(
     message: str,
     base_result: dict[str, Any],

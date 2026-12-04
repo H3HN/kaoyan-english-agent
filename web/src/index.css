@@ -91,3 +91,52 @@
 .typing-dot {
   animation: pulse-dot 1s ease-in-out infinite;
 }
+:root {
+  --agent-step-ok: #047857;
+  --agent-step-warn: #b45309;
+  --agent-step-fail: #b91c1c;
+  --agent-step-skip: #64748b;
+}
+
+.agent-step-status {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 0.375rem;
+  padding: 0.125rem 0.5rem;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.agent-step-status.ok {
+  color: var(--agent-step-ok);
+  background: #ecfdf5;
+}
+
+.agent-step-status.degraded {
+  color: var(--agent-step-warn);
+  background: #fffbeb;
+}
+
+.agent-step-status.failed {
+  color: var(--agent-step-fail);
+  background: #fef2f2;
+}
+
+.agent-step-status.skipped {
+  color: var(--agent-step-skip);
+  background: #f1f5f9;
+}
+
+.agent-step-tool {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+@media (max-width: 640px) {
+  .agent-step-tool {
+    display: block;
+    width: fit-content;
+    margin-top: 0.125rem;
+  }
+}

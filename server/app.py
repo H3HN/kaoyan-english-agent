@@ -5,15 +5,19 @@ import secrets
 import sqlite3
 import uuid
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from db import connect, init_db
+from agent_compare import compare as compare_agent_modes
+from agent_task import SUPPORTED_TASK_TYPES, get_task, list_tasks, run_daily_study
 from admin_api import (
     create_trap_rule as admin_create_trap,
     create_vocab_entry as admin_create_vocab,
@@ -67,6 +71,10 @@ from tools import (
 from workflows import run_chat_workflow, run_options_workflow, run_sentence_workflow
 
 
+BASE_DIR = Path(__file__).resolve().parent
+WEB_DIST = BASE_DIR.parent / "web" / "dist"
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
@@ -76,7 +84,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="研英智学 Agent API",
     description="考研英语领域知识库、工具调用与工作流服务",
-    version="0.3.0",
+    version="1.0.0-beta",
     lifespan=lifespan,
 )
 
@@ -192,6 +200,16 @@ class PlanItemDoneRequest(BaseModel):
     done: bool = True
 
 
+class AgentTaskRequest(BaseModel):
+    task_type: str = Field(default="daily_study", max_length=40)
+    force: bool = False
+
+
+class AgentCompareRequest(BaseModel):
+    kind: str = Field(pattern="^(sentence|option)$")
+    id: str = Field(min_length=1, max_length=80)
+
+
 class AdminImportRequest(BaseModel):
     document: dict[str, Any]
     actor: str = Field(default="管理员", max_length=40)
@@ -227,9 +245,11 @@ class AdminTrapRequest(BaseModel):
 
 @app.get("/")
 def root():
+    if WEB_DIST.exists():
+        return FileResponse(WEB_DIST / "index.html")
     return {
         "service": "研英智学 Agent API",
-        "version": "0.3.0",
+        "version": "1.0.0-beta",
         "docs": "/docs",
         "health": "/api/health",
     }
@@ -691,6 +711,38 @@ def tool_search_exams(
     return {"items": citations, "tool_trace": trace}
 
 
+@app.post("/api/agent/compare")
+def agent_compare(payload: AgentCompareRequest, conn: DB):
+    try:
+        return compare_agent_modes(conn, payload.kind, payload.id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.post("/api/agent/tasks")
+def agent_task_create(payload: AgentTaskRequest, conn: DB):
+    if payload.task_type not in SUPPORTED_TASK_TYPES:
+        raise HTTPException(status_code=422, detail=f"unsupported task_type: {payload.task_type}")
+    return run_daily_study(conn, force=payload.force)
+
+
+@app.get("/api/agent/tasks")
+def agent_task_list(
+    conn: DB,
+    status: str = Query(default="", max_length=20),
+    limit: int = Query(default=20, ge=1, le=100),
+):
+    return list_tasks(conn, status.strip(), limit)
+
+
+@app.get("/api/agent/tasks/{task_id}")
+def agent_task_detail(task_id: str, conn: DB):
+    task = get_task(conn, task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="agent task not found")
+    return task
+
+
 @app.get("/api/agent/runs", dependencies=[Depends(_team_cli_only)])
 def agent_runs_retired():
     # agent_runs rows are inspectable offline via SQLite / team tooling.
@@ -833,3 +885,21 @@ def admin_trap_update(rule_id: int, payload: AdminTrapRequest, conn: DB):
 @app.get("/api/admin/monitor", dependencies=[Depends(require_admin)])
 def admin_monitor(conn: DB):
     return admin_get_monitor(conn)
+
+if WEB_DIST.exists():
+    assets_dir = WEB_DIST / "assets"
+    if assets_dir.exists():
+        app.mount(
+            "/assets",
+            StaticFiles(directory=str(assets_dir)),
+            name="assets",
+        )
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def spa_fallback(full_path: str):
+        if full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="not found")
+        candidate = (WEB_DIST / full_path).resolve()
+        if candidate.is_file() and WEB_DIST.resolve() in candidate.parents:
+            return FileResponse(candidate)
+        return FileResponse(WEB_DIST / "index.html")

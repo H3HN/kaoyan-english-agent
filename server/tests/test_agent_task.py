@@ -1,0 +1,209 @@
+"""Beta B3: 每日学习任务执行器测试（步骤、工具、降级、幂等）。"""
+import json
+import sqlite3
+import unittest
+from unittest.mock import patch
+
+import agent_task
+from db import SCHEMA, migrate_schema
+from question_bank import import_batch, transition
+
+
+def document():
+    passage = (
+        "Alpha beta gamma delta epsilon zeta. Reliable feedback helps learners "
+        "understand their mistakes and improve faster."
+    )
+    questions = []
+    for number in range(21, 26):
+        questions.append(
+            {
+                "number": number,
+                "question_type": "细节题",
+                "content": f"What does the author suggest in question {number}?",
+                "options": {key: f"Option {key}" for key in "ABCD"},
+                "correct_answer": "A",
+                "answer_source": "provided",
+                "answer_source_note": "Synthetic fixture key",
+                "source_quote": "Alpha beta gamma delta epsilon zeta."
+                if number == 21
+                else "",
+                "evidence_note": ""
+                if number == 21
+                else "Synthetic whole-passage evidence note",
+            }
+        )
+    return {
+        "format": "kaoyan-question-bank-v1",
+        "passages": [
+            {
+                "year": 2025,
+                "exam_type": "英语一",
+                "text_number": 1,
+                "source_note": "Synthetic fixture, not a real examination",
+                "paragraphs": [passage],
+                "questions": questions,
+            }
+        ],
+    }
+
+
+def make_conn(published=True):
+    conn = sqlite3.connect(":memory:", check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.executescript(SCHEMA)
+    migrate_schema(conn)
+    conn.commit()
+    if published:
+        result = import_batch(conn, document(), "tester")
+        assert result["ok"], result
+        passage_id = result["results"][0]["passage_id"]
+        transition(conn, passage_id, 1, "publish-practice", "opener")
+        conn.execute(
+            "INSERT OR IGNORE INTO syllabus_vocabulary"
+            " (word, basic_meaning, rare_meaning, exam_frequency, level)"
+            " VALUES ('accountability', '责任；问责', '问责制', 9, '核心')"
+        )
+        conn.commit()
+    return conn
+
+
+class AgentTaskRunnerTests(unittest.TestCase):
+    def setUp(self):
+        self.conn = make_conn()
+        self.addCleanup(self.conn.close)
+
+    def run_task(self, force=True):
+        with patch("agent_task.is_configured", return_value=False):
+            return agent_task.run_daily_study(self.conn, force=force)
+
+    def test_daily_task_has_five_ordered_steps(self):
+        task = self.run_task()
+        self.assertEqual(
+            [step["step"] for step in task["steps"]],
+            ["diagnose", "select", "evidence", "compose", "persist"],
+        )
+        self.assertEqual(len(task["steps"]), 5)
+        self.assertEqual(task["status"], "succeeded")
+
+    def test_each_step_reports_tool_and_duration(self):
+        task = self.run_task()
+        for step in task["steps"]:
+            self.assertTrue(step["tool"])
+            self.assertIn(step["status"], {"ok", "failed", "skipped"})
+            self.assertGreaterEqual(step["duration_ms"], 0)
+
+    def test_task_is_persisted_and_replayable(self):
+        task = self.run_task()
+        stored = agent_task.get_task(self.conn, task["task_id"])
+        self.assertIsNotNone(stored)
+        self.assertEqual(
+            [step["step"] for step in stored["steps"]],
+            [step["step"] for step in task["steps"]],
+        )
+        self.assertEqual(stored["result"]["intro"], task["result"]["intro"])
+
+    def test_result_contains_citations_and_sections(self):
+        task = self.run_task()
+        self.assertGreaterEqual(len(task["result"]["sections"]), 4)
+        self.assertGreaterEqual(len(task["result"]["citations"]), 1)
+        self.assertIn("选定", task["steps"][1]["summary"])
+
+    def test_repeat_same_day_reuses_task(self):
+        first = self.run_task()
+        second = self.run_task(force=False)
+        self.assertTrue(second["reused"])
+        self.assertEqual(first["task_id"], second["task_id"])
+        self.assertEqual(len(agent_task.list_tasks(self.conn)["items"]), 1)
+
+    def test_force_creates_new_task(self):
+        first = self.run_task()
+        second = self.run_task()
+        self.assertFalse(second["reused"])
+        self.assertNotEqual(first["task_id"], second["task_id"])
+        self.assertEqual(len(agent_task.list_tasks(self.conn)["items"]), 2)
+
+    def test_empty_bank_degrades_without_exception(self):
+        empty = make_conn(published=False)
+        self.addCleanup(empty.close)
+        with patch("agent_task.is_configured", return_value=False):
+            task = agent_task.run_daily_study(empty, force=True)
+        self.assertEqual(task["status"], "degraded")
+        self.assertEqual(task["steps"][1]["status"], "failed")
+        self.assertEqual(task["steps"][2]["status"], "skipped")
+        self.assertEqual(task["steps"][3]["status"], "skipped")
+        self.assertEqual(task["steps"][4]["status"], "ok")
+        self.assertTrue(task["reason"])
+
+    def test_no_model_key_uses_deterministic_compose(self):
+        task = self.run_task()
+        self.assertFalse(task["llm_used"])
+        self.assertEqual(task["steps"][3]["status"], "ok")
+
+    def test_diagnose_failure_degrades_task(self):
+        with patch("agent_task.get_report", side_effect=RuntimeError("db down")):
+            with patch("agent_task.is_configured", return_value=False):
+                task = agent_task.run_daily_study(self.conn, force=True)
+        self.assertEqual(task["status"], "degraded")
+        self.assertEqual(task["steps"][0]["status"], "failed")
+        self.assertTrue(all(step["status"] == "skipped" for step in task["steps"][1:4]))
+        self.assertEqual(task["steps"][4]["status"], "ok")
+        self.assertIn("db down", task["reason"])
+
+    def test_compose_failure_marks_task_degraded(self):
+        with patch("agent_task._compose", side_effect=RuntimeError("compose down")):
+            with patch("agent_task.is_configured", return_value=False):
+                task = agent_task.run_daily_study(self.conn, force=True)
+        self.assertEqual(task["status"], "degraded")
+        self.assertEqual(task["steps"][3]["status"], "failed")
+        self.assertEqual(task["steps"][4]["status"], "ok")
+        self.assertIn("compose down", task["reason"])
+
+    def test_list_tasks_filters_by_status(self):
+        self.run_task()
+        self.assertEqual(len(agent_task.list_tasks(self.conn, "succeeded")["items"]), 1)
+        self.assertEqual(len(agent_task.list_tasks(self.conn, "failed")["items"]), 0)
+
+    def test_get_task_missing_returns_none(self):
+        self.assertIsNone(agent_task.get_task(self.conn, "task_missing"))
+
+    def test_task_input_records_force_flag(self):
+        task = self.run_task()
+        stored = agent_task.get_task(self.conn, task["task_id"])
+        self.assertTrue(stored["input"]["force"])
+
+    def test_steps_json_roundtrip_keeps_citations(self):
+        task = self.run_task()
+        stored = agent_task.get_task(self.conn, task["task_id"])
+        citation_steps = [step for step in stored["steps"] if step["citations"]]
+        self.assertTrue(citation_steps)
+        self.assertTrue(all(isinstance(item, dict) for item in citation_steps[0]["citations"]))
+
+
+class AgentTaskSelectTests(unittest.TestCase):
+    def setUp(self):
+        self.conn = make_conn()
+        self.addCleanup(self.conn.close)
+
+    def test_select_returns_longest_sentence_and_first_question(self):
+        with patch("agent_task.is_configured", return_value=False):
+            report = agent_task._diagnose(self.conn)[0]
+            material, _, _ = agent_task._select(self.conn, report)
+        self.assertIn("Reliable feedback", material["sentence"]["text"])
+        self.assertEqual(material["question"]["number"], 21)
+        self.assertTrue(material["words"])
+
+    def test_select_words_prefers_due_words(self):
+        self.conn.execute(
+            "INSERT INTO user_vocab_book (spelling, meaning, next_review) VALUES ('zeta', '希腊字母', '2000-01-01T00:00:00')"
+        )
+        self.conn.commit()
+        report = agent_task._diagnose(self.conn)[0]
+        words = agent_task._select_words(self.conn, report)
+        self.assertEqual(words[0]["spelling"], "zeta")
+        self.assertEqual(words[0]["source"], "单词本到期")
+
+
+if __name__ == "__main__":
+    unittest.main()

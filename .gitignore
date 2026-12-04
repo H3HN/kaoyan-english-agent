@@ -38,6 +38,9 @@ chat_exports/
 node_modules/
 dist/
 dist-ssr/
+
+# Local portable toolchains
+.tools/
 .vite/
 web/dist/
 
@@ -65,3 +68,6 @@ kaoyan_agent/data/
 /*.webp
 # Deliverable design documents (docs/pdf)
 !docs/pdf/*.pdf
+
+# IDE scratch artifacts
+.arts/

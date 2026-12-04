@@ -358,6 +358,66 @@ export interface KnowledgeResponse {
   meta: MetaInfo
 }
 
+export interface AgentTaskStep {
+  step: string
+  tool: string
+  args: Record<string, unknown>
+  summary: string
+  duration_ms: number
+  status: 'ok' | 'failed' | 'skipped'
+  citations: Citation[]
+}
+
+export interface AgentTaskSection {
+  title: string
+  body?: string
+  items?: string[]
+  code?: string
+}
+
+export interface AgentTask {
+  task_id: string
+  task_type: string
+  status: 'succeeded' | 'degraded' | 'failed'
+  input: Record<string, unknown>
+  steps: AgentTaskStep[]
+  result: {
+    intro: string
+    sections: AgentTaskSection[]
+    citations: Citation[]
+  }
+  llm_used: boolean
+  reason: string
+  created_at: string
+  finished_at: string
+  reused?: boolean
+}
+
+export interface AgentCompareMetrics {
+  term_hits: number
+  structure_score: number
+  citation_count: number
+  json_valid: boolean
+}
+
+export interface AgentCompareResponse {
+  status: 'ok' | 'skipped' | 'failed'
+  kind: 'sentence' | 'option'
+  id: string
+  reason?: string
+  generic: {
+    raw: string
+    parsed: Record<string, unknown> | null
+    metrics: AgentCompareMetrics
+  } | null
+  domain: {
+    raw: string
+    parsed: Record<string, unknown> | null
+    metrics: AgentCompareMetrics
+  } | null
+  delta: Record<string, number> | null
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${BASE}${path}`, {
     headers: {
@@ -524,5 +584,27 @@ export const api = {
     request<PlanSettings>('/plan/settings', {
       method: 'PUT',
       body: JSON.stringify(payload),
+    }),
+
+  runAgentTask: (force = false) =>
+    request<AgentTask>('/agent/tasks', {
+      method: 'POST',
+      body: JSON.stringify({ task_type: 'daily_study', force }),
+    }),
+
+  listAgentTasks: (status = '', limit = 10) => {
+    const search = new URLSearchParams()
+    if (status) search.set('status', status)
+    search.set('limit', String(limit))
+    return request<{ items: AgentTask[] }>(`/agent/tasks?${search.toString()}`)
+  },
+
+  getAgentTask: (taskId: string) =>
+    request<AgentTask>(`/agent/tasks/${encodeURIComponent(taskId)}`),
+
+  compareAgentModes: (kind: 'sentence' | 'option', id: string) =>
+    request<AgentCompareResponse>('/agent/compare', {
+      method: 'POST',
+      body: JSON.stringify({ kind, id }),
     }),
 }

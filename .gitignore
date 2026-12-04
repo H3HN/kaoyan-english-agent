@@ -72,3 +72,6 @@ kaoyan_agent/data/
 # IDE scratch artifacts
 .arts/
 core_code.txt
+# Release packages and staging
+release/
+release_tmp/

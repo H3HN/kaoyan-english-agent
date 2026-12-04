@@ -32,17 +32,22 @@ def _settings_to_dict(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
-def get_or_create_settings(conn: sqlite3.Connection) -> dict[str, Any]:
-    row = conn.execute("SELECT * FROM plan_settings WHERE id = 1").fetchone()
+def get_or_create_settings(conn: sqlite3.Connection, user_id: int) -> dict[str, Any]:
+    row = conn.execute(
+        "SELECT * FROM plan_settings WHERE user_id = ?", (user_id,)
+    ).fetchone()
     if row is None:
-        conn.execute("INSERT INTO plan_settings (id) VALUES (1)")
+        conn.execute("INSERT INTO plan_settings (user_id) VALUES (?)", (user_id,))
         conn.commit()
-        row = conn.execute("SELECT * FROM plan_settings WHERE id = 1").fetchone()
+        row = conn.execute(
+            "SELECT * FROM plan_settings WHERE user_id = ?", (user_id,)
+        ).fetchone()
     return _settings_to_dict(row)
 
 
 def update_settings(
     conn: sqlite3.Connection,
+    user_id: int,
     exam_date: str = "",
     daily_minutes: int = 60,
     target_score: int = 70,
@@ -56,14 +61,14 @@ def update_settings(
             date.fromisoformat(exam_date)
         except ValueError as exc:
             raise ValueError("exam_date must be YYYY-MM-DD") from exc
-    get_or_create_settings(conn)
+    get_or_create_settings(conn, user_id)
     conn.execute(
         "UPDATE plan_settings SET exam_type = ?, exam_date = ?, daily_minutes = ?, "
-        "target_score = ?, updated_at = ? WHERE id = 1",
-        (exam_type, exam_date, daily_minutes, target_score, _now_iso()),
+        "target_score = ?, updated_at = ? WHERE user_id = ?",
+        (exam_type, exam_date, daily_minutes, target_score, _now_iso(), user_id),
     )
     conn.commit()
-    return get_or_create_settings(conn)
+    return get_or_create_settings(conn, user_id)
 
 
 def _days_until_exam(settings: dict[str, Any]) -> int | None:
@@ -72,15 +77,18 @@ def _days_until_exam(settings: dict[str, Any]) -> int | None:
     return (date.fromisoformat(settings["exam_date"]) - _today()).days
 
 
-def _count_untried_questions(conn: sqlite3.Connection) -> int:
+def _count_untried_questions(conn: sqlite3.Connection, user_id: int) -> int:
     return conn.execute(
         """
         SELECT COUNT(*)
         FROM exam_questions AS q
         JOIN exam_passages AS p ON p.id = q.passage_id
         WHERE p.publication_status = 'published'
-          AND q.id NOT IN (SELECT question_id FROM practice_records)
-        """
+          AND q.id NOT IN (
+              SELECT question_id FROM practice_records WHERE user_id = ?
+          )
+        """,
+        (user_id,),
     ).fetchone()[0]
 
 
@@ -89,18 +97,21 @@ def _plan_window(week_offset: int = 0) -> list[date]:
     return [start + timedelta(days=offset) for offset in range(7)]
 
 
-def _existing_dates(conn: sqlite3.Connection, start: date, end: date) -> set[str]:
+def _existing_dates(
+    conn: sqlite3.Connection, user_id: int, start: date, end: date
+) -> set[str]:
     """Dates that already hold pending tasks; done-only days get refilled."""
     rows = conn.execute(
-        "SELECT DISTINCT plan_date FROM study_plans WHERE plan_date BETWEEN ? AND ? "
-        "AND status = 'pending'",
-        (start.isoformat(), end.isoformat()),
+        "SELECT DISTINCT plan_date FROM study_plans "
+        "WHERE user_id = ? AND plan_date BETWEEN ? AND ? AND status = 'pending'",
+        (user_id, start.isoformat(), end.isoformat()),
     ).fetchall()
     return {row["plan_date"] for row in rows}
 
 
 def _insert_item(
     conn: sqlite3.Connection,
+    user_id: int,
     plan_date: date,
     task_type: str,
     title: str,
@@ -111,10 +122,11 @@ def _insert_item(
     conn.execute(
         """
         INSERT INTO study_plans
-            (plan_date, task_type, title, target_count, link, source_json)
-        VALUES (?, ?, ?, ?, ?, ?)
+            (user_id, plan_date, task_type, title, target_count, link, source_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
         """,
         (
+            user_id,
             plan_date.isoformat(),
             task_type,
             title,
@@ -183,7 +195,7 @@ def _daily_items(
 
 
 def generate_plan(
-    conn: sqlite3.Connection, days: int = 7, force: bool = False
+    conn: sqlite3.Connection, user_id: int, days: int = 7, force: bool = False
 ) -> dict[str, Any]:
     """Generate the next ``days`` days of tasks; idempotent per date."""
     days = max(1, min(days, 28))
@@ -191,17 +203,18 @@ def generate_plan(
     dates = [today + timedelta(days=offset) for offset in range(days)]
     if force:
         conn.execute(
-            "DELETE FROM study_plans WHERE plan_date >= ? AND status = 'pending'",
-            (today.isoformat(),),
+            "DELETE FROM study_plans WHERE user_id = ? AND plan_date >= ? "
+            "AND status = 'pending'",
+            (user_id, today.isoformat()),
         )
         conn.commit()
 
-    report = get_report(conn)
+    report = get_report(conn, user_id)
     due_words = len(report["due_words"])
     weak_types = report["weak_types"]
-    untried = _count_untried_questions(conn)
+    untried = _count_untried_questions(conn, user_id)
 
-    existing = _existing_dates(conn, dates[0], dates[-1])
+    existing = _existing_dates(conn, user_id, dates[0], dates[-1])
     created_dates = 0
     for offset, current in enumerate(dates):
         if current.isoformat() in existing:
@@ -209,6 +222,7 @@ def generate_plan(
         for item in _daily_items(due_words, weak_types, untried, offset):
             _insert_item(
                 conn,
+                user_id,
                 current,
                 item["task_type"],
                 item["title"],
@@ -218,7 +232,11 @@ def generate_plan(
             )
         created_dates += 1
     conn.commit()
-    return {"created_dates": created_dates, "days": days, **get_plan_for_dates(conn, dates)}
+    return {
+        "created_dates": created_dates,
+        "days": days,
+        **get_plan_for_dates(conn, user_id, dates),
+    }
 
 
 def _item_to_dict(row: sqlite3.Row) -> dict[str, Any]:
@@ -236,13 +254,13 @@ def _item_to_dict(row: sqlite3.Row) -> dict[str, Any]:
 
 
 def get_plan_for_dates(
-    conn: sqlite3.Connection, dates: list[date]
+    conn: sqlite3.Connection, user_id: int, dates: list[date]
 ) -> dict[str, Any]:
     start, end = dates[0].isoformat(), dates[-1].isoformat()
     rows = conn.execute(
-        "SELECT * FROM study_plans WHERE plan_date BETWEEN ? AND ? "
+        "SELECT * FROM study_plans WHERE user_id = ? AND plan_date BETWEEN ? AND ? "
         "ORDER BY plan_date, id",
-        (start, end),
+        (user_id, start, end),
     ).fetchall()
     items = [_item_to_dict(row) for row in rows]
     by_date: dict[str, list[dict[str, Any]]] = {}
@@ -277,29 +295,37 @@ def get_plan_for_dates(
     }
 
 
-def get_plan(conn: sqlite3.Connection, week_offset: int = 0) -> dict[str, Any]:
-    return get_plan_for_dates(conn, _plan_window(week_offset))
+def get_plan(
+    conn: sqlite3.Connection, user_id: int, week_offset: int = 0
+) -> dict[str, Any]:
+    return get_plan_for_dates(conn, user_id, _plan_window(week_offset))
 
 
 def mark_item_done(
-    conn: sqlite3.Connection, item_id: int, done: bool = True
+    conn: sqlite3.Connection, user_id: int, item_id: int, done: bool = True
 ) -> dict[str, Any] | None:
-    row = conn.execute("SELECT * FROM study_plans WHERE id = ?", (item_id,)).fetchone()
+    row = conn.execute(
+        "SELECT * FROM study_plans WHERE id = ? AND user_id = ?",
+        (item_id, user_id),
+    ).fetchone()
     if row is None:
         return None
     status = "done" if done else "pending"
     done_count = row["target_count"] if done else 0
     conn.execute(
-        "UPDATE study_plans SET status = ?, done_count = ? WHERE id = ?",
-        (status, done_count, item_id),
+        "UPDATE study_plans SET status = ?, done_count = ? "
+        "WHERE id = ? AND user_id = ?",
+        (status, done_count, item_id, user_id),
     )
     conn.commit()
     return {"id": item_id, "status": status, "done_count": done_count}
 
 
-def _streak_days(conn: sqlite3.Connection) -> tuple[int, int | None]:
+def _streak_days(conn: sqlite3.Connection, user_id: int) -> tuple[int, int | None]:
     """Return (current consecutive streak, idle days since last practice)."""
-    rows = conn.execute("SELECT created_at FROM practice_records").fetchall()
+    rows = conn.execute(
+        "SELECT created_at FROM practice_records WHERE user_id = ?", (user_id,)
+    ).fetchall()
     studied = {(row["created_at"] or "")[:10] for row in rows if row["created_at"]}
     if not studied:
         return 0, None
@@ -325,25 +351,26 @@ def _greeting() -> str:
     return "晚上好"
 
 
-def get_insights(conn: sqlite3.Connection) -> dict[str, Any]:
+def get_insights(conn: sqlite3.Connection, user_id: int) -> dict[str, Any]:
     """Proactive dashboard payload: what to do today and why."""
-    settings = get_or_create_settings(conn)
-    report = get_report(conn)
+    settings = get_or_create_settings(conn, user_id)
+    report = get_report(conn, user_id)
     today_iso = _today().isoformat()
     today_items = [
         _item_to_dict(row)
         for row in conn.execute(
-            "SELECT * FROM study_plans WHERE plan_date = ? AND status = 'pending' "
-            "ORDER BY id",
-            (today_iso,),
+            "SELECT * FROM study_plans WHERE user_id = ? AND plan_date = ? "
+            "AND status = 'pending' ORDER BY id",
+            (user_id, today_iso),
         ).fetchall()
     ]
     all_today = conn.execute(
-        "SELECT status FROM study_plans WHERE plan_date = ?", (today_iso,)
+        "SELECT status FROM study_plans WHERE user_id = ? AND plan_date = ?",
+        (user_id, today_iso),
     ).fetchall()
     done_today = sum(1 for row in all_today if row["status"] == "done")
     weakest = report["weak_types"][0] if report["weak_types"] else None
-    streak, idle = _streak_days(conn)
+    streak, idle = _streak_days(conn, user_id)
     countdown = _days_until_exam(settings)
 
     suggestions = list(report["suggestions"])

@@ -36,9 +36,9 @@ def seed_monitor(conn: sqlite3.Connection) -> None:
         ],
     )
     conn.executemany(
-        "INSERT INTO practice_records (question_id, question_type, user_answer,"
+        "INSERT INTO practice_records (user_id, question_id, question_type, user_answer,"
         " correct_answer, is_correct, trap_type, created_at)"
-        " VALUES (?, ?, 'B', 'A', ?, ?, ?)",
+        " VALUES (1, ?, ?, 'B', 'A', ?, ?, ?)",
         [
             ("q1", "细节题", 1, None, f"{today.isoformat()}T08:00:00"),
             ("q2", "细节题", 0, "偷换概念", f"{today.isoformat()}T08:30:00"),
@@ -59,14 +59,14 @@ def seed_monitor(conn: sqlite3.Connection) -> None:
         " VALUES ('s1', '{}', 0)"
     )
     conn.execute(
-        "INSERT INTO user_vocab_book (spelling, meaning, next_review)"
-        " VALUES ('abandon', '放弃', ?)",
+        "INSERT INTO user_vocab_book (user_id, spelling, meaning, next_review)"
+        " VALUES (1, 'abandon', '放弃', ?)",
         (f"{yesterday.isoformat()}T00:00:00",),
     )
     conn.executemany(
-        "INSERT INTO agent_tasks (id, task_type, status, input_json, steps_json,"
+        "INSERT INTO agent_tasks (id, user_id, task_type, status, input_json, steps_json,"
         " result_json, llm_used, reason, created_at, finished_at)"
-        " VALUES (?, ?, ?, '{}', ?, '{}', ?, ?, ?, ?)",
+        " VALUES (?, 1, ?, ?, '{}', ?, '{}', ?, ?, ?, ?)",
         [
             (
                 "t1", "daily_study", "succeeded",
@@ -101,6 +101,7 @@ class MonitorTests(unittest.TestCase):
             yield self.conn
 
         api.app.dependency_overrides[api.get_db] = override
+        api.app.dependency_overrides[api.require_user] = lambda: {"id": 1, "username": "test", "created_at": ""}
         self.addCleanup(api.app.dependency_overrides.clear)
         self.client = TestClient(api.app)
         self.addCleanup(self.client.close)
@@ -237,9 +238,9 @@ class MonitorTests(unittest.TestCase):
             for index in range(1, 13)
         ]
         self.conn.executemany(
-            "INSERT INTO agent_tasks (id, task_type, status, input_json, steps_json,"
+            "INSERT INTO agent_tasks (id, user_id, task_type, status, input_json, steps_json,"
             " result_json, llm_used, reason, created_at, finished_at)"
-            " VALUES (?, ?, ?, '{}', ?, '{}', ?, ?, ?, ?)",
+            " VALUES (?, 1, ?, ?, '{}', ?, '{}', ?, ?, ?, ?)",
             rows,
         )
         self.conn.commit()
@@ -255,9 +256,9 @@ class MonitorTests(unittest.TestCase):
 
     def test_monitor_recent_tolerates_corrupt_steps_json(self):
         self.conn.execute(
-            "INSERT INTO agent_tasks (id, task_type, status, input_json, steps_json,"
+            "INSERT INTO agent_tasks (id, user_id, task_type, status, input_json, steps_json,"
             " result_json, llm_used, reason, created_at, finished_at)"
-            " VALUES ('bad', 'daily_study', 'succeeded', '{}', 'not-json', '{}',"
+            " VALUES ('bad', 1, 'daily_study', 'succeeded', '{}', 'not-json', '{}',"
             " 0, '', ?, ?)",
             (
                 f"{date.today().isoformat()}T12:00:00",

@@ -23,6 +23,9 @@ def connect_legacy():
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.executescript(legacy_schema())
+    conn.execute(
+        "INSERT OR IGNORE INTO users (id, username, password_hash) VALUES (1, 'test', 'test-only')"
+    )
     conn.commit()
     return conn
 
@@ -123,9 +126,9 @@ class UniquePassageSlotTests(unittest.TestCase):
         add_passage(self.conn, "auto_2023", published=True)
         add_passage(self.conn, "draft_with_history", published=False)
         self.conn.execute(
-            "INSERT INTO practice_records (question_id, question_type, user_answer,"
+            "INSERT INTO practice_records (user_id, question_id, question_type, user_answer,"
             " correct_answer, is_correct, trap_type)"
-            " VALUES ('draft_with_history_q21', '细节题', 'B', 'A', 0, '偷换概念')"
+            " VALUES (1, 'draft_with_history_q21', '细节题', 'B', 'A', 0, '偷换概念')"
         )
         self.conn.commit()
         with self.assertRaises(RuntimeError):

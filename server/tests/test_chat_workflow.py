@@ -89,14 +89,15 @@ class ChatWorkflowTests(unittest.TestCase):
         ]
 
     def test_capability_message_returns_sections_without_llm(self):
-        result = run_chat_workflow(self.conn, "你能做什么", context_id="")
+        with patch("workflows.is_configured", return_value=False):
+            result = run_chat_workflow(self.conn, 1, "你能做什么", context_id="")
         self.assertTrue(result["sections"])
         self.assertFalse(result["llm_used"])
         self.assertIn("可以调用的工具", [item["title"] for item in result["sections"]])
 
     def test_sentence_intent_uses_context_and_traces_tools(self):
         result = run_chat_workflow(
-            self.conn, "解析这个句子的从句", context_id=self.passage_id
+            self.conn, 1, "解析这个句子的从句", context_id=self.passage_id
         )
         self.assertTrue(result["tool_trace"])
         self.assertTrue(result["citations"])
@@ -107,7 +108,7 @@ class ChatWorkflowTests(unittest.TestCase):
 
     def test_options_intent_uses_context_and_traces_tools(self):
         result = run_chat_workflow(
-            self.conn, "分析这道题的选项和陷阱", context_id=self.passage_id
+            self.conn, 1, "分析这道题的选项和陷阱", context_id=self.passage_id
         )
         tools = [item["tool"] for item in result["tool_trace"]]
         self.assertIn("record_trap_mistake", tools)
@@ -116,7 +117,7 @@ class ChatWorkflowTests(unittest.TestCase):
 
     def test_add_word_is_deterministic_and_written(self):
         result = run_chat_workflow(
-            self.conn, "把 accountability 加入单词本", context_id=self.passage_id
+            self.conn, 1, "把 accountability 加入单词本", context_id=self.passage_id
         )
         tools = [item["tool"] for item in result["tool_trace"]]
         self.assertIn("add_to_vocab_book", tools)
@@ -129,21 +130,22 @@ class ChatWorkflowTests(unittest.TestCase):
     def test_no_model_key_falls_back_to_deterministic_sections(self):
         with patch("workflows.is_configured", return_value=False):
             result = run_chat_workflow(
-                self.conn, "帮我安排复习计划", context_id=self.passage_id
+                self.conn, 1, "帮我安排复习计划", context_id=self.passage_id
             )
         self.assertFalse(result["llm_used"])
         self.assertTrue(result["sections"])
         self.assertIn("今天", [item["title"] for item in result["sections"]])
 
     def test_invalid_context_id_degrades_without_exception(self):
-        result = run_chat_workflow(
-            self.conn, "你能做什么", context_id="missing-passage-id"
-        )
+        with patch("workflows.is_configured", return_value=False):
+            result = run_chat_workflow(
+                self.conn, 1, "你能做什么", context_id="missing-passage-id"
+            )
         self.assertTrue(result["sections"])
         self.assertFalse(result["llm_used"])
 
     def test_chat_logs_direct_source(self):
-        run_chat_workflow(self.conn, "你能做什么", context_id="")
+        run_chat_workflow(self.conn, 1, "你能做什么", context_id="")
         rows = self.rows("chat")
         self.assertEqual(len(rows), 1)
         logged = json.loads(rows[0]["input_json"])
@@ -153,8 +155,8 @@ class ChatWorkflowTests(unittest.TestCase):
 
     def test_repeated_add_word_is_idempotent(self):
         message = "把 accountability 加入单词本"
-        run_chat_workflow(self.conn, message, context_id=self.passage_id)
-        run_chat_workflow(self.conn, message, context_id=self.passage_id)
+        run_chat_workflow(self.conn, 1, message, context_id=self.passage_id)
+        run_chat_workflow(self.conn, 1, message, context_id=self.passage_id)
         count = self.conn.execute(
             "SELECT COUNT(*) FROM user_vocab_book WHERE spelling='accountability'"
         ).fetchone()[0]
@@ -164,14 +166,15 @@ class ChatWorkflowTests(unittest.TestCase):
         empty = make_conn(published=False)
         self.addCleanup(empty.close)
         with patch("workflows.is_configured", return_value=False):
-            result = run_chat_workflow(empty, "你能做什么", context_id="")
+            result = run_chat_workflow(empty, 1, "你能做什么", context_id="")
         self.assertFalse(result["llm_used"])
         self.assertIn("当前没有已发布的真题篇章", result["intro"])
 
     def test_unknown_intent_returns_capability_sections(self):
-        result = run_chat_workflow(
-            self.conn, "给我讲个笑话", context_id=self.passage_id
-        )
+        with patch("workflows.is_configured", return_value=False):
+            result = run_chat_workflow(
+                self.conn, 1, "给我讲个笑话", context_id=self.passage_id
+            )
         self.assertTrue(result["sections"])
         self.assertFalse(result["llm_used"])
 

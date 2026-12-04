@@ -23,7 +23,15 @@ cd server
 
 ## 数据表
 
-`syllabus_vocabulary`、`exam_passages`、`exam_sentences`、`exam_questions`、`trap_rules`、`user_vocab_book`、`practice_records`、`agent_runs`。
+`users`、`auth_sessions`、`syllabus_vocabulary`、`exam_passages`、`exam_sentences`、`exam_questions`、`trap_rules`、`user_vocab_book`、`practice_records`、`agent_runs`、`agent_tasks`、`study_plans`、`plan_settings`。
+
+## 账号与多用户
+
+- 使用用户名 + 密码登录，会话保存在 HttpOnly Cookie。
+- `user_vocab_book`、`practice_records`、`agent_tasks`、`study_plans`、`plan_settings` 均带 `user_id`，按账号隔离。
+- 首次初始化创建默认账号 `demo` / `demo123456` 承接原有演示数据；上线前用 `python scripts/set_password.py --username demo --password 新密码` 修改。
+- 相关配置：`DEFAULT_USERNAME`、`DEFAULT_USER_PASSWORD`、`SESSION_DAYS`、`ALLOW_REGISTRATION`、`COOKIE_SECURE`。
+- 已有 `app.db` 会在启动时自动迁移，旧学习数据归入默认账号，题库内容保持共享。
 
 ## 团队题库入口（当前）
 

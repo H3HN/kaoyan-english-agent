@@ -100,9 +100,28 @@ CREATE TABLE IF NOT EXISTS trap_rules (
     tone TEXT NOT NULL DEFAULT 'red'
 );
 
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS auth_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    token_hash TEXT NOT NULL UNIQUE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS ix_auth_sessions_user
+ON auth_sessions(user_id);
+
 CREATE TABLE IF NOT EXISTS user_vocab_book (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    spelling TEXT NOT NULL UNIQUE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    spelling TEXT NOT NULL,
     phonetic TEXT NOT NULL DEFAULT '',
     meaning TEXT NOT NULL,
     source TEXT NOT NULL DEFAULT '',
@@ -114,11 +133,13 @@ CREATE TABLE IF NOT EXISTS user_vocab_book (
     interval_days INTEGER NOT NULL DEFAULT 1,
     repetition INTEGER NOT NULL DEFAULT 0,
     next_review TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(user_id, spelling)
 );
 
 CREATE TABLE IF NOT EXISTS practice_records (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     question_id TEXT NOT NULL,
     question_type TEXT NOT NULL,
     user_answer TEXT NOT NULL,
@@ -140,6 +161,7 @@ CREATE TABLE IF NOT EXISTS agent_runs (
 
 CREATE TABLE IF NOT EXISTS agent_tasks (
     id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     task_type TEXT NOT NULL,
     status TEXT NOT NULL,
     input_json TEXT NOT NULL,
@@ -156,6 +178,7 @@ ON agent_tasks(created_at DESC);
 
 CREATE TABLE IF NOT EXISTS study_plans (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     plan_date TEXT NOT NULL,
     task_type TEXT NOT NULL,
     title TEXT NOT NULL,
@@ -169,7 +192,7 @@ CREATE TABLE IF NOT EXISTS study_plans (
 );
 
 CREATE TABLE IF NOT EXISTS plan_settings (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
     exam_type TEXT NOT NULL DEFAULT '',
     exam_date TEXT NOT NULL DEFAULT '',
     daily_minutes INTEGER NOT NULL DEFAULT 60,
@@ -181,9 +204,10 @@ CREATE TABLE IF NOT EXISTS plan_settings (
 
 def connect() -> sqlite3.Connection:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    conn = sqlite3.connect(DB_PATH, check_same_thread=False, timeout=10)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA busy_timeout = 5000")
     return conn
 
 
@@ -306,12 +330,279 @@ def _ensure_unique_passage_slot(conn: sqlite3.Connection) -> None:
         ) from exc
 
 
+def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def _migrate_user_scope(conn: sqlite3.Connection) -> None:
+    """把旧的单用户表迁移为带 user_id 的多用户表。
+
+    已有学习数据统一归入默认账号（默认 demo），迁移前请先备份 app.db。
+    """
+    scoped = (
+        "user_vocab_book",
+        "practice_records",
+        "agent_tasks",
+        "study_plans",
+        "plan_settings",
+    )
+    pending = [
+        table
+        for table in scoped
+        if _table_exists(conn, table) and "user_id" not in _columns(conn, table)
+    ]
+    if not pending:
+        return
+
+    from auth import ensure_legacy_user
+
+    user_id = ensure_legacy_user(conn)
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys = OFF")
+    try:
+        with conn:
+            if "user_vocab_book" in pending:
+                conn.execute(
+                    """
+                    CREATE TABLE user_vocab_book_new (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        spelling TEXT NOT NULL,
+                        phonetic TEXT NOT NULL DEFAULT '',
+                        meaning TEXT NOT NULL,
+                        source TEXT NOT NULL DEFAULT '',
+                        context TEXT NOT NULL DEFAULT '',
+                        is_outline INTEGER NOT NULL DEFAULT 1,
+                        familiarity REAL NOT NULL DEFAULT 0,
+                        review_count INTEGER NOT NULL DEFAULT 0,
+                        easiness REAL NOT NULL DEFAULT 2.5,
+                        interval_days INTEGER NOT NULL DEFAULT 1,
+                        repetition INTEGER NOT NULL DEFAULT 0,
+                        next_review TEXT NOT NULL,
+                        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                        UNIQUE(user_id, spelling)
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    INSERT INTO user_vocab_book_new
+                        (user_id, id, spelling, phonetic, meaning, source, context,
+                         is_outline, familiarity, review_count, easiness,
+                         interval_days, repetition, next_review, created_at)
+                    SELECT ?, id, spelling, phonetic, meaning, source, context,
+                           is_outline, familiarity, review_count, easiness,
+                           interval_days, repetition, next_review, created_at
+                    FROM user_vocab_book
+                    """,
+                    (user_id,),
+                )
+                conn.execute("DROP TABLE user_vocab_book")
+                conn.execute(
+                    "ALTER TABLE user_vocab_book_new RENAME TO user_vocab_book"
+                )
+
+            if "practice_records" in pending:
+                conn.execute(
+                    """
+                    CREATE TABLE practice_records_new (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        question_id TEXT NOT NULL,
+                        question_type TEXT NOT NULL,
+                        user_answer TEXT NOT NULL,
+                        correct_answer TEXT NOT NULL,
+                        is_correct INTEGER NOT NULL,
+                        trap_type TEXT,
+                        agent_feedback TEXT,
+                        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    INSERT INTO practice_records_new
+                        (user_id, id, question_id, question_type, user_answer,
+                         correct_answer, is_correct, trap_type, agent_feedback, created_at)
+                    SELECT ?, id, question_id, question_type, user_answer,
+                           correct_answer, is_correct, trap_type, agent_feedback, created_at
+                    FROM practice_records
+                    """,
+                    (user_id,),
+                )
+                conn.execute("DROP TABLE practice_records")
+                conn.execute(
+                    "ALTER TABLE practice_records_new RENAME TO practice_records"
+                )
+
+            if "agent_tasks" in pending:
+                conn.execute(
+                    """
+                    CREATE TABLE agent_tasks_new (
+                        id TEXT PRIMARY KEY,
+                        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        task_type TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        input_json TEXT NOT NULL,
+                        steps_json TEXT NOT NULL,
+                        result_json TEXT NOT NULL,
+                        llm_used INTEGER NOT NULL DEFAULT 0,
+                        reason TEXT NOT NULL DEFAULT '',
+                        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                        finished_at TEXT NOT NULL DEFAULT ''
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    INSERT INTO agent_tasks_new
+                        (user_id, id, task_type, status, input_json, steps_json,
+                         result_json, llm_used, reason, created_at, finished_at)
+                    SELECT ?, id, task_type, status, input_json, steps_json,
+                           result_json, llm_used, reason, created_at, finished_at
+                    FROM agent_tasks
+                    """,
+                    (user_id,),
+                )
+                conn.execute("DROP TABLE agent_tasks")
+                conn.execute("ALTER TABLE agent_tasks_new RENAME TO agent_tasks")
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS ix_agent_tasks_created_at "
+                    "ON agent_tasks(created_at DESC)"
+                )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS ix_agent_tasks_user "
+                    "ON agent_tasks(user_id, created_at DESC)"
+                )
+
+            if "study_plans" in pending:
+                conn.execute(
+                    """
+                    CREATE TABLE study_plans_new (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        plan_date TEXT NOT NULL,
+                        task_type TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        detail TEXT NOT NULL DEFAULT '',
+                        target_count INTEGER NOT NULL DEFAULT 1,
+                        done_count INTEGER NOT NULL DEFAULT 0,
+                        status TEXT NOT NULL DEFAULT 'pending',
+                        link TEXT NOT NULL DEFAULT '',
+                        source_json TEXT NOT NULL DEFAULT '{}',
+                        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    INSERT INTO study_plans_new
+                        (user_id, id, plan_date, task_type, title, detail,
+                         target_count, done_count, status, link, source_json, created_at)
+                    SELECT ?, id, plan_date, task_type, title, detail,
+                           target_count, done_count, status, link, source_json, created_at
+                    FROM study_plans
+                    """,
+                    (user_id,),
+                )
+                conn.execute("DROP TABLE study_plans")
+                conn.execute("ALTER TABLE study_plans_new RENAME TO study_plans")
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS ix_study_plans_user_date "
+                    "ON study_plans(user_id, plan_date, id)"
+                )
+
+            if "plan_settings" in pending:
+                conn.execute(
+                    """
+                    CREATE TABLE plan_settings_new (
+                        user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                        exam_type TEXT NOT NULL DEFAULT '',
+                        exam_date TEXT NOT NULL DEFAULT '',
+                        daily_minutes INTEGER NOT NULL DEFAULT 60,
+                        target_score INTEGER NOT NULL DEFAULT 70,
+                        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    INSERT INTO plan_settings_new
+                        (user_id, exam_type, exam_date, daily_minutes, target_score, updated_at)
+                    SELECT ?, exam_type, exam_date, daily_minutes, target_score, updated_at
+                    FROM plan_settings
+                    LIMIT 1
+                    """,
+                    (user_id,),
+                )
+                conn.execute(
+                    "INSERT OR IGNORE INTO plan_settings_new (user_id) VALUES (?)",
+                    (user_id,),
+                )
+                conn.execute("DROP TABLE plan_settings")
+                conn.execute(
+                    "ALTER TABLE plan_settings_new RENAME TO plan_settings"
+                )
+
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS ix_practice_records_user "
+                "ON practice_records(user_id, created_at DESC)"
+            )
+        conn.execute("PRAGMA foreign_keys = ON")
+        problems = conn.execute("PRAGMA foreign_key_check").fetchall()
+        if problems:
+            raise RuntimeError(f"user scope migration failed foreign_key_check: {problems}")
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON")
+
+
+def _ensure_user_indexes(conn: sqlite3.Connection) -> None:
+    if _table_exists(conn, "practice_records"):
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS ix_practice_records_user "
+            "ON practice_records(user_id, created_at DESC)"
+        )
+    if _table_exists(conn, "agent_tasks"):
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS ix_agent_tasks_user "
+            "ON agent_tasks(user_id, created_at DESC)"
+        )
+    if _table_exists(conn, "study_plans"):
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS ix_study_plans_user_date "
+            "ON study_plans(user_id, plan_date, id)"
+        )
+    conn.commit()
+
+
+def _ensure_auth_tables(conn: sqlite3.Connection) -> None:
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            username TEXT NOT NULL UNIQUE,
+            password_hash TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        CREATE TABLE IF NOT EXISTS auth_sessions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            token_hash TEXT NOT NULL UNIQUE,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            expires_at TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        """
+    )
+    conn.commit()
+
+
 def migrate_schema(conn: sqlite3.Connection) -> None:
     """Add import provenance without reclassifying or rewriting legacy data.
 
     Sentence offsets are nullable Python string character indices into the
     passage text, using the half-open interval [char_start, char_end).
     """
+    _ensure_auth_tables(conn)
     additions = {
         "syllabus_vocabulary": {
             "phonetic": "TEXT NOT NULL DEFAULT ''",
@@ -358,6 +649,11 @@ def migrate_schema(conn: sqlite3.Connection) -> None:
             if name not in existing:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
     _ensure_unique_passage_slot(conn)
+    _migrate_user_scope(conn)
+    _ensure_user_indexes(conn)
+    from auth import ensure_legacy_user
+
+    ensure_legacy_user(conn)
 
 
 def _agent_task_row(row: sqlite3.Row) -> dict:
@@ -378,6 +674,7 @@ def _agent_task_row(row: sqlite3.Row) -> dict:
 def create_agent_task(
     conn: sqlite3.Connection,
     *,
+    user_id: int,
     task_id: str,
     task_type: str,
     status: str,
@@ -391,10 +688,12 @@ def create_agent_task(
 ) -> None:
     conn.execute(
         "INSERT INTO agent_tasks "
-        "(id, task_type, status, input_json, steps_json, result_json, llm_used, reason, created_at, finished_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "(id, user_id, task_type, status, input_json, steps_json, result_json, "
+        "llm_used, reason, created_at, finished_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             task_id,
+            user_id,
             task_type,
             status,
             json.dumps(input_payload, ensure_ascii=False),
@@ -420,12 +719,12 @@ def update_agent_task_steps(
 
 
 def list_agent_tasks(
-    conn: sqlite3.Connection, status: str = "", limit: int = 20
+    conn: sqlite3.Connection, user_id: int, status: str = "", limit: int = 20
 ) -> list[dict]:
-    clause = ""
-    params: list = []
+    clause = "WHERE user_id = ?"
+    params: list = [user_id]
     if status:
-        clause = "WHERE status = ?"
+        clause += " AND status = ?"
         params.append(status)
     rows = conn.execute(
         f"SELECT * FROM agent_tasks {clause} ORDER BY created_at DESC, id DESC LIMIT ?",
@@ -434,18 +733,24 @@ def list_agent_tasks(
     return [_agent_task_row(row) for row in rows]
 
 
-def get_agent_task(conn: sqlite3.Connection, task_id: str) -> dict | None:
-    row = conn.execute("SELECT * FROM agent_tasks WHERE id = ?", (task_id,)).fetchone()
+def get_agent_task(
+    conn: sqlite3.Connection, user_id: int, task_id: str
+) -> dict | None:
+    row = conn.execute(
+        "SELECT * FROM agent_tasks WHERE id = ? AND user_id = ?",
+        (task_id, user_id),
+    ).fetchone()
     return _agent_task_row(row) if row else None
 
 
 def find_today_agent_task(
-    conn: sqlite3.Connection, task_type: str, day: str
+    conn: sqlite3.Connection, user_id: int, task_type: str, day: str
 ) -> dict | None:
     row = conn.execute(
-        "SELECT * FROM agent_tasks WHERE task_type = ? AND substr(created_at, 1, 10) = ? "
+        "SELECT * FROM agent_tasks WHERE user_id = ? AND task_type = ? "
+        "AND substr(created_at, 1, 10) = ? "
         "AND status IN ('succeeded', 'degraded') ORDER BY created_at DESC LIMIT 1",
-        (task_type, day),
+        (user_id, task_type, day),
     ).fetchone()
     return _agent_task_row(row) if row else None
 

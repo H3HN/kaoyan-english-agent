@@ -348,6 +348,7 @@ def word_to_dict(row: sqlite3.Row) -> dict[str, Any]:
 
 def add_to_vocab_book(
     conn: sqlite3.Connection,
+    user_id: int,
     word: str,
     context: str = "",
     source: str = "",
@@ -359,7 +360,8 @@ def add_to_vocab_book(
         return {}, _trace("add_to_vocab_book", {"word": word}, "单词为空，未写入", started)
 
     existing = conn.execute(
-        "SELECT * FROM user_vocab_book WHERE spelling = ?", (normalized,)
+        "SELECT * FROM user_vocab_book WHERE user_id = ? AND spelling = ?",
+        (user_id, normalized),
     ).fetchone()
     if existing:
         return word_to_dict(existing), _trace(
@@ -378,12 +380,13 @@ def add_to_vocab_book(
     conn.execute(
         """
         INSERT INTO user_vocab_book
-            (spelling, phonetic, meaning, source, context, is_outline,
+            (user_id, spelling, phonetic, meaning, source, context, is_outline,
              familiarity, review_count, easiness, interval_days, repetition,
              next_review)
-        VALUES (?, '', ?, ?, ?, ?, 0, 0, 2.5, 1, 0, ?)
+        VALUES (?, ?, '', ?, ?, ?, ?, 0, 0, 2.5, 1, 0, ?)
         """,
         (
+            user_id,
             normalized,
             meaning,
             source or "Agent 自动归档",
@@ -394,7 +397,8 @@ def add_to_vocab_book(
     )
     conn.commit()
     row = conn.execute(
-        "SELECT * FROM user_vocab_book WHERE spelling = ?", (normalized,)
+        "SELECT * FROM user_vocab_book WHERE user_id = ? AND spelling = ?",
+        (user_id, normalized),
     ).fetchone()
     summary = f"已将 {normalized} 写入单词本，首次复习安排在明天"
     if rare:
@@ -407,19 +411,21 @@ def add_to_vocab_book(
     )
 
 
-def remove_word(conn: sqlite3.Connection, spelling: str) -> bool:
+def remove_word(conn: sqlite3.Connection, user_id: int, spelling: str) -> bool:
     cursor = conn.execute(
-        "DELETE FROM user_vocab_book WHERE spelling = ?", (spelling.lower(),)
+        "DELETE FROM user_vocab_book WHERE user_id = ? AND spelling = ?",
+        (user_id, spelling.lower()),
     )
     conn.commit()
     return cursor.rowcount > 0
 
 
 def review_word(
-    conn: sqlite3.Connection, spelling: str, remembered: bool
+    conn: sqlite3.Connection, user_id: int, spelling: str, remembered: bool
 ) -> dict[str, Any] | None:
     row = conn.execute(
-        "SELECT * FROM user_vocab_book WHERE spelling = ?", (spelling.lower(),)
+        "SELECT * FROM user_vocab_book WHERE user_id = ? AND spelling = ?",
+        (user_id, spelling.lower()),
     ).fetchone()
     if not row:
         return None
@@ -437,7 +443,7 @@ def review_word(
         UPDATE user_vocab_book
         SET familiarity = ?, review_count = ?, interval_days = ?,
             repetition = ?, next_review = ?
-        WHERE spelling = ?
+        WHERE user_id = ? AND spelling = ?
         """,
         (
             familiarity,
@@ -445,21 +451,25 @@ def review_word(
             interval,
             repetition,
             _now_iso(interval),
+            user_id,
             spelling.lower(),
         ),
     )
     conn.commit()
     updated = conn.execute(
-        "SELECT * FROM user_vocab_book WHERE spelling = ?", (spelling.lower(),)
+        "SELECT * FROM user_vocab_book WHERE user_id = ? AND spelling = ?",
+        (user_id, spelling.lower()),
     ).fetchone()
     return word_to_dict(updated)
 
 
-def get_state(conn: sqlite3.Connection) -> dict[str, Any]:
+def get_state(conn: sqlite3.Connection, user_id: int) -> dict[str, Any]:
     words = [
         word_to_dict(row)
         for row in conn.execute(
-            "SELECT * FROM user_vocab_book ORDER BY created_at DESC, id DESC"
+            "SELECT * FROM user_vocab_book WHERE user_id = ? "
+            "ORDER BY created_at DESC, id DESC",
+            (user_id,),
         ).fetchall()
     ]
     records = [
@@ -474,7 +484,9 @@ def get_state(conn: sqlite3.Connection) -> dict[str, Any]:
             "time": row["created_at"],
         }
         for row in conn.execute(
-            "SELECT * FROM practice_records ORDER BY created_at DESC, id DESC"
+            "SELECT * FROM practice_records WHERE user_id = ? "
+            "ORDER BY created_at DESC, id DESC",
+            (user_id,),
         ).fetchall()
     ]
     return {"words": words, "records": records}
@@ -482,6 +494,7 @@ def get_state(conn: sqlite3.Connection) -> dict[str, Any]:
 
 def record_option_attempt(
     conn: sqlite3.Connection,
+    user_id: int,
     question: dict[str, Any],
     user_answer: str | None,
 ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
@@ -502,11 +515,12 @@ def record_option_attempt(
     cursor = conn.execute(
         """
         INSERT INTO practice_records
-            (question_id, question_type, user_answer, correct_answer, is_correct,
-             trap_type, agent_feedback)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+            (user_id, question_id, question_type, user_answer, correct_answer,
+             is_correct, trap_type, agent_feedback)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
+            user_id,
             question["id"],
             question["question_type"],
             user_answer,
@@ -541,9 +555,10 @@ def record_option_attempt(
     )
 
 
-def get_report(conn: sqlite3.Connection) -> dict[str, Any]:
+def get_report(conn: sqlite3.Connection, user_id: int) -> dict[str, Any]:
     records = conn.execute(
-        "SELECT * FROM practice_records ORDER BY created_at DESC"
+        "SELECT * FROM practice_records WHERE user_id = ? ORDER BY created_at DESC",
+        (user_id,),
     ).fetchall()
     total = len(records)
     correct = sum(1 for row in records if row["is_correct"])
@@ -570,8 +585,9 @@ def get_report(conn: sqlite3.Connection) -> dict[str, Any]:
     )
 
     due_rows = conn.execute(
-        "SELECT * FROM user_vocab_book WHERE next_review <= ? ORDER BY next_review",
-        (datetime.now().isoformat(timespec="seconds"),),
+        "SELECT * FROM user_vocab_book WHERE user_id = ? AND next_review <= ? "
+        "ORDER BY next_review",
+        (user_id, datetime.now().isoformat(timespec="seconds")),
     ).fetchall()
     due_words = [word_to_dict(row) for row in due_rows]
 

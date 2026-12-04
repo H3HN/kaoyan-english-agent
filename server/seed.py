@@ -380,13 +380,19 @@ def _seed_traps(conn: sqlite3.Connection) -> None:
 
 
 def _seed_demo_state(conn: sqlite3.Connection) -> None:
-    word_count = conn.execute("SELECT COUNT(*) FROM user_vocab_book").fetchone()[0]
+    from auth import ensure_legacy_user
+
+    user_id = ensure_legacy_user(conn)
+    word_count = conn.execute(
+        "SELECT COUNT(*) FROM user_vocab_book WHERE user_id = ?", (user_id,)
+    ).fetchone()[0]
     if word_count == 0:
         rows = []
         for spelling, phonetic, meaning, source, context, familiarity, reviews, days in DEMO_WORDS:
             next_review = _iso(days)
             rows.append(
                 (
+                    user_id,
                     spelling,
                     phonetic,
                     meaning,
@@ -404,15 +410,17 @@ def _seed_demo_state(conn: sqlite3.Connection) -> None:
         conn.executemany(
             """
             INSERT OR IGNORE INTO user_vocab_book
-                (spelling, phonetic, meaning, source, context, is_outline,
+                (user_id, spelling, phonetic, meaning, source, context, is_outline,
                  familiarity, review_count, easiness, interval_days, repetition,
                  next_review)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             rows,
         )
 
-    record_count = conn.execute("SELECT COUNT(*) FROM practice_records").fetchone()[0]
+    record_count = conn.execute(
+        "SELECT COUNT(*) FROM practice_records WHERE user_id = ?", (user_id,)
+    ).fetchone()[0]
     if record_count > 0:
         return
 
@@ -430,6 +438,7 @@ def _seed_demo_state(conn: sqlite3.Connection) -> None:
         ).isoformat(timespec="seconds")
         rows.append(
             (
+                user_id,
                 f"seed-q{index + 1}",
                 question_type,
                 "B" if is_correct else ("A" if index % 2 == 0 else "C"),
@@ -443,9 +452,9 @@ def _seed_demo_state(conn: sqlite3.Connection) -> None:
     conn.executemany(
         """
         INSERT INTO practice_records
-            (question_id, question_type, user_answer, correct_answer, is_correct,
-             trap_type, agent_feedback, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            (user_id, question_id, question_type, user_answer, correct_answer,
+             is_correct, trap_type, agent_feedback, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         rows,
     )

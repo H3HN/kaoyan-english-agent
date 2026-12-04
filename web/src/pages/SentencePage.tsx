@@ -92,6 +92,13 @@ export default function SentencePage() {
   const toast = useToast()
   const [searchParams] = useSearchParams()
   const requestedSentenceId = searchParams.get('sentenceId') ?? ''
+  const [mode, setMode] = useState<'bank' | 'custom'>('bank')
+  const [customText, setCustomText] = useState('')
+  const [customData, setCustomData] = useState<SentenceBreakdown | null>(null)
+  const [customStatus, setCustomStatus] = useState<
+    'idle' | 'loading' | 'ready' | 'error'
+  >('idle')
+  const [customError, setCustomError] = useState('')
 
   useEffect(() => {
     let alive = true
@@ -223,7 +230,40 @@ export default function SentencePage() {
       : [],
     llmUsed: false,
   }
-  const analysis = breakdown ?? placeholder
+  const customWordCount = customText.trim()
+    ? customText.trim().split(/\s+/).length
+    : 0
+  const customPlaceholder: SentenceBreakdown = {
+    id: 'custom',
+    index: 0,
+    source: '自定义输入',
+    original: customText.trim(),
+    wordCount: customWordCount,
+    isLong: customWordCount >= 25,
+    main: customText.trim() || '输入一句英文长难句，点击「开始拆解」。',
+    mainNote:
+      customStatus === 'loading'
+        ? '正在请求 DeepSeek 生成五步拆解，首次约 5–10 秒。'
+        : customStatus === 'error'
+          ? customError || '拆解失败，请稍后重试。'
+          : '输入英文长难句后点击「开始拆解」。',
+    clauseNote: '',
+    clauses: [],
+    modifiers: [],
+    translation: '',
+    translationLayers: [],
+    grammar: [],
+    examPoints: [],
+    tree: customText.trim()
+      ? [{ role: '整句', label: customText.trim() }]
+      : [],
+    segments: customText.trim()
+      ? [{ text: customText.trim(), tone: 'slate' }]
+      : [],
+    llmUsed: false,
+  }
+  const analysis =
+    mode === 'custom' ? customData ?? customPlaceholder : breakdown ?? placeholder
   const wordCount = analysis.wordCount || currentSentence?.word_count || 0
   const legendItems = useMemo(() => {
     const map = new Map<string, string>()
@@ -244,6 +284,25 @@ export default function SentencePage() {
     analysis.modifiers.length === 0 &&
     analysis.grammar.length === 0
   const stepEnabled = STEP_LABELS.map((_, index) => index === 0 || !isToolFallback)
+  const showFallbackWarning =
+    isToolFallback && !(mode === 'custom' && !customData)
+
+  const runCustom = async () => {
+    const text = customText.trim()
+    if (!text) return
+    setCustomStatus('loading')
+    setCustomError('')
+    setActiveStep(0)
+    try {
+      setCustomData(await api.customSentenceBreakdown(text))
+      setCustomStatus('ready')
+    } catch (err) {
+      setCustomStatus('error')
+      setCustomError(
+        err instanceof Error ? err.message : '拆解失败，请稍后重试。',
+      )
+    }
+  }
 
   const handleArchiveWord = (entry: VocabEntry) => {
     const result = addWord({
@@ -255,7 +314,10 @@ export default function SentencePage() {
     toast(result.message, result.ok ? 'success' : 'info')
   }
 
-  if (!currentPassage || !currentSentence || sentencesStatus !== 'ready') {
+  if (
+    mode === 'bank' &&
+    (!currentPassage || !currentSentence || sentencesStatus !== 'ready')
+  ) {
     const loading = passagesStatus === 'loading' ||
       (Boolean(currentPassage) && sentencesStatus === 'loading')
     const error = passagesStatus === 'error' ||
@@ -263,6 +325,18 @@ export default function SentencePage() {
     return (
       <div className="space-y-6">
         <PageHero eyebrow="SENTENCE STUDIO" title="长难句拆解" />
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3">
+          <p className="text-xs text-slate-500">
+            从已发布真题中选择句子，或直接输入自己的句子。
+          </p>
+          <button
+            type="button"
+            onClick={() => setMode('custom')}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-700"
+          >
+            改用自定义输入
+          </button>
+        </div>
         {passages.length > 0 ? (
           <select
             value={passageId}
@@ -316,63 +390,132 @@ export default function SentencePage() {
 
       <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-[11px] font-medium text-slate-400">文章</span>
-          <select
-            value={passageId}
-            onChange={(event) => setPassageId(event.target.value)}
-            aria-label="选择文章"
-            className="h-9 max-w-[280px] rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 outline-none"
-          >
-            {passages.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.year} {item.exam_type} · Text {item.text_number}
-              </option>
-            ))}
-          </select>
+          <div className="flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 p-1">
+            <button
+              type="button"
+              onClick={() => setMode('bank')}
+              aria-pressed={mode === 'bank'}
+              className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                mode === 'bank'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              真题句子
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('custom')}
+              aria-pressed={mode === 'custom'}
+              className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                mode === 'custom'
+                  ? 'bg-white text-slate-900 shadow-sm'
+                  : 'text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              自定义输入
+            </button>
+          </div>
 
-          <span className="ml-2 text-[11px] font-medium text-slate-400">
-            句子
-          </span>
-          <select
-            value={sentenceId}
-            onChange={(event) => {
-              setSentenceId(event.target.value)
-              setActiveStep(0)
-            }}
-            aria-label="选择句子"
-            className="h-9 max-w-[320px] rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 outline-none"
-          >
-            {sentences.map((item) => (
-              <option key={item.id} value={item.id}>
-                第 {item.index} 句 · {item.word_count} 词
-                {item.is_long ? ' · 长难句' : ''}
-              </option>
-            ))}
-          </select>
+          {mode === 'bank' ? (
+            <>
+              <span className="ml-2 text-[11px] font-medium text-slate-400">
+                文章
+              </span>
+              <select
+                value={passageId}
+                onChange={(event) => setPassageId(event.target.value)}
+                aria-label="选择文章"
+                className="h-9 max-w-[280px] rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 outline-none"
+              >
+                {passages.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.year} {item.exam_type} · Text {item.text_number}
+                  </option>
+                ))}
+              </select>
 
-          {breakdownStatus === 'loading' ? (
-            <span className="inline-flex items-center gap-1.5 text-[11px] text-slate-400">
-              <Loader2 className="h-3 w-3 animate-spin" />
-              正在生成拆解
-            </span>
+              <span className="ml-2 text-[11px] font-medium text-slate-400">
+                句子
+              </span>
+              <select
+                value={sentenceId}
+                onChange={(event) => {
+                  setSentenceId(event.target.value)
+                  setActiveStep(0)
+                }}
+                aria-label="选择句子"
+                className="h-9 max-w-[320px] rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 outline-none"
+              >
+                {sentences.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    第 {item.index} 句 · {item.word_count} 词
+                    {item.is_long ? ' · 长难句' : ''}
+                  </option>
+                ))}
+              </select>
+
+              {breakdownStatus === 'loading' ? (
+                <span className="inline-flex items-center gap-1.5 text-[11px] text-slate-400">
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                  正在生成拆解
+                </span>
+              ) : null}
+            </>
           ) : null}
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <Tag tone="blue">
-              {currentPassage?.year} {currentPassage?.exam_type}
-            </Tag>
-            <span className="text-[11px] text-slate-400">
-              Text {currentPassage?.text_number} · {currentPassage?.question_count}{' '}
-              题 · {sentences.length} 句
-            </span>
+        {mode === 'bank' ? (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Tag tone="blue">
+                {currentPassage?.year} {currentPassage?.exam_type}
+              </Tag>
+              <span className="text-[11px] text-slate-400">
+                Text {currentPassage?.text_number} ·{' '}
+                {currentPassage?.question_count} 题 · {sentences.length} 句
+              </span>
+            </div>
+            <div className="flex items-center gap-2 text-[11px] text-slate-400">
+              <span>{wordCount} 词</span>
+              {analysis.llmUsed ? <Tag tone="violet">DeepSeek 拆解</Tag> : null}
+            </div>
           </div>
-          <div className="flex items-center gap-2 text-[11px] text-slate-400">
-            <span>{wordCount} 词</span>
-            {analysis.llmUsed ? <Tag tone="violet">DeepSeek 拆解</Tag> : null}
+        ) : (
+          <div className="space-y-3">
+            <textarea
+              value={customText}
+              onChange={(event) => setCustomText(event.target.value)}
+              maxLength={1200}
+              rows={3}
+              aria-label="输入自定义英文句子"
+              placeholder="粘贴或输入一句英文长难句，例如：Not only does understanding the equines' genetic makeup help reveal their contribution to human history, but it also might improve their management in the future, as climate change alters the planet's environment, write the authors."
+              className="w-full resize-y rounded-lg border border-slate-200 bg-slate-50/60 px-3.5 py-3 text-sm leading-6 text-slate-800 outline-none transition-colors placeholder:text-slate-400 focus:border-slate-300 focus:bg-white"
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-400">
+                {customWordCount} 词 · 建议 5–80 词 · 自定义句子不写入题库
+                {customData?.llmUsed ? ' · 已由 DeepSeek 拆解' : ''}
+              </span>
+              <button
+                type="button"
+                onClick={runCustom}
+                disabled={customStatus === 'loading' || !customText.trim()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {customStatus === 'loading' ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : null}
+                {customStatus === 'loading' ? '正在拆解' : '开始拆解'}
+              </button>
+            </div>
+            {customError ? (
+              <p className="text-[11px] leading-relaxed text-red-500">
+                {customError}
+              </p>
+            ) : null}
           </div>
-        </div>
+        )}
       </div>
 
       <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7">
@@ -473,7 +616,7 @@ export default function SentencePage() {
             </div>
           </div>
 
-          {isToolFallback ? (
+          {showFallbackWarning ? (
             <div className="mt-4 flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-3">
               <Lightbulb className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
               <div className="min-w-0 text-[11px] leading-relaxed">
@@ -481,7 +624,9 @@ export default function SentencePage() {
                   当前句子还没有生成完整拆解
                 </p>
                 <p className="mt-0.5 text-amber-700">
-                  第 2–5 步依赖模型能力：在 server/.env 配置 LLM_API_KEY 后重新打开该句即可生成，生成结果会缓存到数据库。
+                  {mode === 'custom'
+                    ? '自定义拆解依赖模型能力：在 server/.env 配置 LLM_API_KEY 后重新点击「开始拆解」。'
+                    : '第 2–5 步依赖模型能力：在 server/.env 配置 LLM_API_KEY 后重新打开该句即可生成，生成结果会缓存到数据库。'}
                 </p>
               </div>
             </div>
@@ -631,6 +776,7 @@ export default function SentencePage() {
       </section>
 
 
+      {mode === 'bank' ? (
       <section>
         <SectionHeader
           title="Agent 工具链"
@@ -727,6 +873,7 @@ export default function SentencePage() {
           </div>
         ) : null}
       </section>
+      ) : null}
 
       <div className="grid gap-6 lg:grid-cols-12">
         <div className="lg:col-span-7">

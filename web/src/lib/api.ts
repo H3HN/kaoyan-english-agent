@@ -440,6 +440,7 @@ async function request<T>(
   const timer = window.setTimeout(() => controller.abort(), timeoutMs)
   try {
     const response = await fetch(`${BASE}${path}`, {
+      credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
         ...(init?.headers ?? {}),
@@ -471,7 +472,25 @@ async function request<T>(
   }
 }
 
+export interface AuthUser {
+  id: number
+  username: string
+  created_at: string
+}
+
 export const api = {
+  me: () => request<{ user: AuthUser }>('/auth/me'),
+  login: (username: string, password: string) =>
+    request<{ user: AuthUser }>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    }),
+  register: (username: string, password: string) =>
+    request<{ user: AuthUser }>('/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    }),
+  logout: () => request<{ ok: boolean }>('/auth/logout', { method: 'POST' }),
   getHealth: () => request<{ status: string } & MetaInfo>('/health'),
   getMeta: () => request<MetaInfo>('/meta'),
   getState: () => request<AppState>('/state'),
@@ -513,6 +532,15 @@ export const api = {
   getSentenceBreakdown: (sentenceId: string) =>
     request<SentenceBreakdown>(
       `/sentences/${encodeURIComponent(sentenceId)}/breakdown`,
+    ),
+  customSentenceBreakdown: (text: string) =>
+    request<SentenceBreakdown>(
+      '/sentences/custom/breakdown',
+      {
+        method: 'POST',
+        body: JSON.stringify({ text }),
+      },
+      60000,
     ),
   importExam: (payload: ImportExamPayload) =>
     request<ImportExamResponse>('/exams/import', {

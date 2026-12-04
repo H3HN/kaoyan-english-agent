@@ -33,17 +33,17 @@ def make_conn() -> sqlite3.Connection:
 
 def add_practice(conn, question_id, qtype, correct, created_at, trap=None):
     conn.execute(
-        "INSERT INTO practice_records (question_id, question_type, user_answer,"
+        "INSERT INTO practice_records (user_id, question_id, question_type, user_answer,"
         " correct_answer, is_correct, trap_type, created_at)"
-        " VALUES (?, ?, 'B', 'A', ?, ?, ?)",
+        " VALUES (1, ?, ?, 'B', 'A', ?, ?, ?)",
         (question_id, qtype, 1 if correct else 0, trap, created_at),
     )
 
 
 def add_due_word(conn, spelling, next_review):
     conn.execute(
-        "INSERT INTO user_vocab_book (spelling, meaning, next_review)"
-        " VALUES (?, '测试释义', ?)",
+        "INSERT INTO user_vocab_book (user_id, spelling, meaning, next_review)"
+        " VALUES (1, ?, '测试释义', ?)",
         (spelling, next_review),
     )
 
@@ -81,7 +81,7 @@ class PlanSchedulingTests(unittest.TestCase):
         self.today = today
 
     def test_generate_builds_a_week_from_current_state(self):
-        result = generate_plan(self.conn)
+        result = generate_plan(self.conn, 1)
         self.assertEqual(result["created_dates"], 7)
         self.assertEqual(len(result["days"]), 7)
         self.assertTrue(result["days"][0]["is_today"])
@@ -98,38 +98,38 @@ class PlanSchedulingTests(unittest.TestCase):
         self.assertEqual(result["summary"]["done"], 0)
 
     def test_generate_is_idempotent(self):
-        first = generate_plan(self.conn)
-        second = generate_plan(self.conn)
+        first = generate_plan(self.conn, 1)
+        second = generate_plan(self.conn, 1)
         self.assertEqual(second["created_dates"], 0)
         self.assertEqual(second["summary"]["total"], first["summary"]["total"])
 
     def test_force_regenerates_pending_and_keeps_done(self):
-        first = generate_plan(self.conn)
+        first = generate_plan(self.conn, 1)
         created_before = first["summary"]["total"]
         first_item = first["items"][0]
-        mark_item_done(self.conn, first_item["id"], True)
-        result = generate_plan(self.conn, force=True)
+        mark_item_done(self.conn, 1, first_item["id"], True)
+        result = generate_plan(self.conn, 1, force=True)
         self.assertGreaterEqual(result["created_dates"], 1)
         done_items = [item for item in result["items"] if item["status"] == "done"]
         self.assertIn(first_item["id"], {item["id"] for item in done_items})
         self.assertGreater(result["summary"]["total"], created_before)
 
     def test_mark_item_done_updates_summary(self):
-        plan = generate_plan(self.conn)
+        plan = generate_plan(self.conn, 1)
         target = plan["items"][0]
-        updated = mark_item_done(self.conn, target["id"], True)
+        updated = mark_item_done(self.conn, 1, target["id"], True)
         self.assertEqual(updated["status"], "done")
-        refreshed = get_plan(self.conn)
+        refreshed = get_plan(self.conn, 1)
         self.assertEqual(refreshed["summary"]["done"], 1)
-        undone = mark_item_done(self.conn, target["id"], False)
+        undone = mark_item_done(self.conn, 1, target["id"], False)
         self.assertEqual(undone["status"], "pending")
 
     def test_mark_missing_item_returns_none(self):
-        self.assertIsNone(mark_item_done(self.conn, 999999, True))
+        self.assertIsNone(mark_item_done(self.conn, 1, 999999, True))
 
     def test_week_offset_moves_window(self):
-        current = get_plan(self.conn, 0)
-        next_week = get_plan(self.conn, 1)
+        current = get_plan(self.conn, 1, 0)
+        next_week = get_plan(self.conn, 1, 1)
         self.assertEqual(
             next_week["days"][0]["date"],
             (self.today + timedelta(days=7)).isoformat(),
@@ -139,7 +139,7 @@ class PlanSchedulingTests(unittest.TestCase):
     def test_fallback_task_when_nothing_else_to_do(self):
         empty = make_conn()
         self.addCleanup(empty.close)
-        result = generate_plan(empty)
+        result = generate_plan(empty, 1)
         task_types = {item["task_type"] for item in result["items"]}
         self.assertEqual(task_types, {"sentence_practice"})
 
@@ -158,8 +158,8 @@ class PlanInsightsTests(unittest.TestCase):
         self.today = today
 
     def test_insights_reflect_today_state(self):
-        generate_plan(self.conn)
-        insights = get_insights(self.conn)
+        generate_plan(self.conn, 1)
+        insights = get_insights(self.conn, 1)
         self.assertEqual(insights["due_word_count"], 1)
         self.assertEqual(insights["weakest_type"]["type"], "细节题")
         self.assertEqual(insights["streak_days"], 1)
@@ -170,8 +170,8 @@ class PlanInsightsTests(unittest.TestCase):
 
     def test_exam_countdown_from_settings(self):
         future = (self.today + timedelta(days=30)).isoformat()
-        update_settings(self.conn, exam_date=future, daily_minutes=90, target_score=80)
-        insights = get_insights(self.conn)
+        update_settings(self.conn, 1, exam_date=future, daily_minutes=90, target_score=80)
+        insights = get_insights(self.conn, 1)
         self.assertEqual(insights["exam_countdown"], 30)
         self.assertTrue(any("30" in text for text in insights["suggestions"]))
 
@@ -180,7 +180,7 @@ class PlanInsightsTests(unittest.TestCase):
         self.addCleanup(idle_conn.close)
         old = (self.today - timedelta(days=5)).isoformat()
         add_practice(idle_conn, "q-old", "细节题", True, f"{old}T09:00:00")
-        insights = get_insights(idle_conn)
+        insights = get_insights(idle_conn, 1)
         self.assertEqual(insights["idle_days"], 5)
         self.assertEqual(insights["streak_days"], 0)
         self.assertTrue(any("没有练习" in text for text in insights["suggestions"]))
@@ -192,7 +192,7 @@ class PlanSettingsTests(unittest.TestCase):
         self.addCleanup(self.conn.close)
 
     def test_defaults_are_created_on_demand(self):
-        settings = get_or_create_settings(self.conn)
+        settings = get_or_create_settings(self.conn, 1)
         self.assertEqual(
             settings,
             {
@@ -202,24 +202,24 @@ class PlanSettingsTests(unittest.TestCase):
                 "target_score": 70,
             },
         )
-        self.assertEqual(get_or_create_settings(self.conn), settings)
+        self.assertEqual(get_or_create_settings(self.conn, 1), settings)
 
     def test_update_and_invalid_date(self):
         tomorrow = (date.today() + timedelta(days=1)).isoformat()
-        updated = update_settings(self.conn, tomorrow, 120, 85)
+        updated = update_settings(self.conn, 1, tomorrow, 120, 85)
         self.assertEqual(updated["exam_date"], tomorrow)
         self.assertEqual(updated["daily_minutes"], 120)
         self.assertEqual(updated["target_score"], 85)
         with self.assertRaises(ValueError):
-            update_settings(self.conn, "2026/12/31")
+            update_settings(self.conn, 1, "2026/12/31")
 
     def test_exam_type_roundtrip_and_validation(self):
-        updated = update_settings(self.conn, "", 90, 80, "英语二")
+        updated = update_settings(self.conn, 1, "", 90, 80, "英语二")
         self.assertEqual(updated["exam_type"], "英语二")
         self.assertEqual(updated["daily_minutes"], 90)
         self.assertEqual(updated["target_score"], 80)
         with self.assertRaises(ValueError):
-            update_settings(self.conn, "", 60, 70, "英语三")
+            update_settings(self.conn, 1, "", 60, 70, "英语三")
 
     def test_exam_type_migrates_on_legacy_table(self):
         legacy = sqlite3.connect(":memory:")
@@ -246,6 +246,7 @@ class PlanApiTests(unittest.TestCase):
             yield self.conn
 
         api.app.dependency_overrides[api.get_db] = override
+        api.app.dependency_overrides[api.require_user] = lambda: {"id": 1, "username": "test", "created_at": ""}
         self.addCleanup(api.app.dependency_overrides.clear)
         self.client = TestClient(api.app)
         self.addCleanup(self.client.close)

@@ -1,23 +1,11 @@
 # 考研英语智学 Agent · 学习平台
 
-面向考研英语一/英语二的阅读训练工作台，仓库包含两个前端形态：
+面向考研英语一/英语二的阅读训练工作台，仓库包含两个部分：
 
 | 目录 | 形态 | 说明 |
 | --- | --- | --- |
-| `kaoyan_agent/` | Streamlit 单体应用 | 早期可运行 MVP，含规则拆解、单词本、学习记录与 LLM 对话降级 |
 | `server/` | FastAPI + SQLite | 领域知识库、四个工具、三类工作流、PDF 自动导入与学习状态持久化 |
 | `web/` | React 19 + Vite + Tailwind CSS v4 | 学生工作台含学习计划及后台管理页面，通过 `/api` 调用后端 |
-
-## 启动 Streamlit 版本
-
-```bash
-cd kaoyan_agent
-pip install -r requirements.txt
-streamlit run app.py
-# http://localhost:8501
-```
-
-或使用仓库根目录的 `./run.sh`。
 
 ## 启动后端（FastAPI）
 
@@ -55,6 +43,35 @@ cd web
 npm run build
 npm run preview
 ```
+
+## 账号与多用户
+
+系统需要登录后使用。每个账号的单词本、练习记录、学习计划和 Agent 任务按 `user_id` 隔离，互不影响。
+
+首次初始化会创建一个默认账号承接原有演示数据：
+
+```text
+用户名：demo
+密码：demo123456
+```
+
+上线或多人使用前务必修改密码：
+
+```powershell
+cd server
+..\.venv\Scripts\python.exe scripts/set_password.py --username demo --password 你的新密码
+```
+
+登录相关配置在 `server/.env`：
+
+| 配置 | 默认值 | 说明 |
+| --- | --- | --- |
+| `DEFAULT_USERNAME` / `DEFAULT_USER_PASSWORD` | `demo` / `demo123456` | 仅在数据库还没有账号时生效 |
+| `SESSION_DAYS` | `30` | 登录会话有效期 |
+| `ALLOW_REGISTRATION` | `1` | 是否允许用户自行注册；`0` 为关闭 |
+| `COOKIE_SECURE` | `0` | HTTPS 部署时设为 `1` |
+
+已有 `app.db` 会自动迁移：旧单词、记录、计划和设置归入默认账号，题库内容保持共享。
 
 ## 设计系统
 

@@ -2,7 +2,7 @@
 
 > 版本：2026-10-23  
 > 代码基线：`main @ 1973158`（动态加载文章与句子拆解）  
-> 当前运行形态：React 工作台 + FastAPI + SQLite；保留早期 Streamlit MVP  
+> 当前运行形态：React 工作台 + FastAPI + SQLite  
 > 当前本地演示库：5,064 词条、33 条熟词僻义、8 条陷阱规则、8 篇导入真题 + 2 篇示例、43 题、153 句、7 个单词本条目、21 条练习记录
 
 ---
@@ -33,10 +33,9 @@
 | Web 前端 | React 19 + Vite 8 + TypeScript 7 + Tailwind CSS 4 | 8 个页面、统一设计系统 |
 | 路由 | React Router 7 | 8 个业务路由 + 404 重定向 |
 | 后端 | FastAPI + Pydantic 2 | 26 个 HTTP 端点、OpenAPI 文档 |
-| 数据 | SQLite（WAL、外键） | 9 张表，单用户演示库 |
+| 数据 | SQLite（WAL、外键） | 11 张表，多用户按 `user_id` 隔离 |
 | 生成层 | DeepSeek `deepseek-chat`（OpenAI 兼容） | 导入结构化、开放讲解、句子拆解 |
 | 文档解析 | pypdf + httpx | PDF 抽取、公开 URL 下载 |
-| 旧形态 | Streamlit | 早期 MVP，保留可运行 |
 
 **规模快照**
 
@@ -127,7 +126,7 @@
 
 | 决策 | 原因 |
 | --- | --- |
-| 前后端分离 | 页面可以独立迭代；API 可被 Streamlit、脚本、未来移动端复用 |
+| 前后端分离 | 页面可以独立迭代；API 可被脚本、未来移动端复用 |
 | 工具层独立 | 词库、真题、单词本、错题各自可测试、可替换 |
 | 工作流编排 | “意图 → 工具 → 结构化回答”是显式流程，不是把所有逻辑塞进路由 |
 | 生成层可插拔 | 没 Key 也能运行；模型失败只影响讲解，不影响事实与状态 |
@@ -796,7 +795,6 @@ kaoyan-english-agent/
 │   ├── seed.py                  词库/示例/陷阱/演示状态
 │   ├── db.py                    9 张表
 │   └── scripts/auto_import.py   CLI 导入
-├── kaoyan_agent/                早期 Streamlit MVP
 └── docs/                        架构 / 答辩 / 导入清单 / 本档案
 ```
 

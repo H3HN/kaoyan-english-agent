@@ -1,6 +1,8 @@
 # Stage 1: build the React frontend (no local Node.js required)
 FROM node:20-alpine AS web
 
+ENV NPM_CONFIG_REGISTRY=https://registry.npmmirror.com
+
 WORKDIR /app/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
@@ -10,7 +12,8 @@ RUN npm run build
 # Stage 2: Python runtime with the prebuilt frontend
 FROM python:3.11-slim
 
-ENV PYTHONDONTWRITEBYTECODE=1 \
+ENV PIP_INDEX_URL=https://repo.huaweicloud.com/repository/pypi/simple \
+    PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
 WORKDIR /app

@@ -19,9 +19,9 @@ def make_conn():
 
 def add_record(conn, question_id, qtype, correct, created_at, trap=None):
     conn.execute(
-        "INSERT INTO practice_records (question_id, question_type, user_answer,"
+        "INSERT INTO practice_records (user_id, question_id, question_type, user_answer,"
         " correct_answer, is_correct, trap_type, created_at)"
-        " VALUES (?, ?, 'B', 'A', ?, ?, ?)",
+        " VALUES (1, ?, ?, 'B', 'A', ?, ?, ?)",
         (question_id, qtype, 1 if correct else 0, trap, created_at),
     )
 
@@ -43,7 +43,7 @@ class ReportAggregationTests(unittest.TestCase):
         self.old = old
 
     def test_daily_counts_cover_seven_days_with_zero_fill(self):
-        report = get_report(self.conn)
+        report = get_report(self.conn, 1)
         self.assertEqual(len(report["daily_counts"]), 7)
         self.assertEqual(
             [item["date"] for item in report["daily_counts"]],
@@ -59,7 +59,7 @@ class ReportAggregationTests(unittest.TestCase):
         self.assertEqual(sum(counts.values()), 4)
 
     def test_recent_records_shape_and_order(self):
-        report = get_report(self.conn)
+        report = get_report(self.conn, 1)
         recent = report["recent_records"]
         self.assertEqual(len(recent), 4)
         self.assertEqual(
@@ -80,7 +80,7 @@ class ReportAggregationTests(unittest.TestCase):
         self.assertTrue(recent[-1]["is_correct"])
 
     def test_existing_fields_are_unchanged(self):
-        report = get_report(self.conn)
+        report = get_report(self.conn, 1)
         self.assertEqual(report["total"], 4)
         self.assertEqual(report["correct"], 2)
         self.assertEqual(report["accuracy"], 0.5)

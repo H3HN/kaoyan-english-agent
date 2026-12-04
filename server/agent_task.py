@@ -88,8 +88,8 @@ def _execute(
         return _step(name, tool, args, started, status="failed", summary=message), None
 
 
-def _diagnose(conn: sqlite3.Connection):
-    report = get_report(conn)
+def _diagnose(conn: sqlite3.Connection, user_id: int):
+    report = get_report(conn, user_id)
     weak = report.get("weak_types") or []
     due = report.get("due_words") or []
     summary = (
@@ -99,7 +99,9 @@ def _diagnose(conn: sqlite3.Connection):
     return report, summary, []
 
 
-def _select_words(conn: sqlite3.Connection, report: dict[str, Any]) -> list[dict[str, Any]]:
+def _select_words(
+    conn: sqlite3.Connection, user_id: int, report: dict[str, Any]
+) -> list[dict[str, Any]]:
     words: list[dict[str, Any]] = []
     for item in (report.get("due_words") or [])[:5]:
         words.append(
@@ -113,8 +115,9 @@ def _select_words(conn: sqlite3.Connection, report: dict[str, Any]) -> list[dict
         return words
 
     rows = conn.execute(
-        "SELECT spelling, meaning FROM user_vocab_book "
-        "ORDER BY created_at DESC, id DESC LIMIT 3"
+        "SELECT spelling, meaning FROM user_vocab_book WHERE user_id = ? "
+        "ORDER BY created_at DESC, id DESC LIMIT 3",
+        (user_id,),
     ).fetchall()
     for row in rows:
         words.append(
@@ -135,13 +138,15 @@ def _select_words(conn: sqlite3.Connection, report: dict[str, Any]) -> list[dict
     return words
 
 
-def _recent_question_ids(conn: sqlite3.Connection, limit: int = 3) -> list[str]:
+def _recent_question_ids(
+    conn: sqlite3.Connection, user_id: int, limit: int = 3
+) -> list[str]:
     ids: list[str] = []
     try:
         rows = conn.execute(
-            "SELECT result_json FROM agent_tasks "
+            "SELECT result_json FROM agent_tasks WHERE user_id = ? "
             "ORDER BY created_at DESC, id DESC LIMIT ?",
-            (limit,),
+            (user_id, limit),
         ).fetchall()
     except sqlite3.OperationalError:
         return ids
@@ -158,10 +163,11 @@ def _recent_question_ids(conn: sqlite3.Connection, limit: int = 3) -> list[str]:
 
 def _select(
     conn: sqlite3.Connection,
+    user_id: int,
     report: dict[str, Any],
     exclude_question_ids: list[str] | set[str] | None = None,
 ):
-    settings = get_or_create_settings(conn)
+    settings = get_or_create_settings(conn, user_id)
     preferred_exam = (settings.get("exam_type") or "").strip()
     excluded = {str(item) for item in (exclude_question_ids or []) if item}
 
@@ -234,7 +240,7 @@ def _select(
             "options_json": chosen["options_json"],
             "source_sentence_id": chosen["source_sentence_id"],
         },
-        "words": _select_words(conn, report),
+        "words": _select_words(conn, user_id, report),
     }
     summary = (
         f"选定 {chosen['year']} {chosen['exam_type']} Text {chosen['text_number']}："
@@ -332,6 +338,7 @@ def _compose(conn: sqlite3.Connection, report: dict[str, Any], material: dict[st
 
 def _finish(
     conn: sqlite3.Connection,
+    user_id: int,
     task_id: str,
     created_at: str,
     status: str,
@@ -356,6 +363,7 @@ def _finish(
     try:
         create_agent_task(
             conn,
+            user_id=user_id,
             task_id=task_id,
             task_type=TASK_TYPE_DAILY,
             status=status,
@@ -395,13 +403,13 @@ def _finish(
 
 
 def iter_daily_study(
-    conn: sqlite3.Connection, *, force: bool = False
+    conn: sqlite3.Connection, user_id: int, *, force: bool = False
 ):
     """Yield ("step", step) after each completed step, then ("done", task)."""
     if not force:
         try:
             existing = find_today_agent_task(
-                conn, TASK_TYPE_DAILY, datetime.now().date().isoformat()
+                conn, user_id, TASK_TYPE_DAILY, datetime.now().date().isoformat()
             )
         except sqlite3.OperationalError:
             existing = None
@@ -414,7 +422,9 @@ def iter_daily_study(
     input_payload = {"force": force}
     steps: list[dict[str, Any]] = []
 
-    diagnose_step, report = _execute("diagnose", "get_report", {}, lambda: _diagnose(conn))
+    diagnose_step, report = _execute(
+        "diagnose", "get_report", {}, lambda: _diagnose(conn, user_id)
+    )
     steps.append(diagnose_step)
     yield ("step", diagnose_step)
     if report is None:
@@ -428,7 +438,7 @@ def iter_daily_study(
         result = {"intro": "任务降级：无法读取学习报告。", "sections": [], "citations": []}
         events: list[dict[str, Any]] = []
         task = _finish(
-            conn, task_id, created_at, "degraded", steps, result, False,
+            conn, user_id, task_id, created_at, "degraded", steps, result, False,
             input_payload, diagnose_step["summary"], step_sink=events.append,
         )
         for event in events:
@@ -436,9 +446,10 @@ def iter_daily_study(
         yield ("done", task)
         return
 
-    exclude_ids = _recent_question_ids(conn) if force else []
+    exclude_ids = _recent_question_ids(conn, user_id) if force else []
     select_step, material = _execute(
-        "select", "select_material", {}, lambda: _select(conn, report, exclude_ids)
+        "select", "select_material", {},
+        lambda: _select(conn, user_id, report, exclude_ids),
     )
     steps.append(select_step)
     yield ("step", select_step)
@@ -452,7 +463,7 @@ def iter_daily_study(
         result = {"intro": "任务降级：当前没有可用的已发布真题。", "sections": [], "citations": []}
         events = []
         task = _finish(
-            conn, task_id, created_at, "degraded", steps, result, False,
+            conn, user_id, task_id, created_at, "degraded", steps, result, False,
             input_payload, select_step["summary"], step_sink=events.append,
         )
         for event in events:
@@ -471,7 +482,7 @@ def iter_daily_study(
         result = {"intro": "任务降级：取证步骤失败。", "sections": [], "citations": []}
         events = []
         task = _finish(
-            conn, task_id, created_at, "degraded", steps, result, False,
+            conn, user_id, task_id, created_at, "degraded", steps, result, False,
             input_payload, evidence_step["summary"], step_sink=events.append,
         )
         for event in events:
@@ -503,7 +514,7 @@ def iter_daily_study(
     status = "degraded" if reason else "succeeded"
     events = []
     task = _finish(
-        conn, task_id, created_at, status, steps, result, llm_used, input_payload, reason,
+        conn, user_id, task_id, created_at, status, steps, result, llm_used, input_payload, reason,
         step_sink=events.append,
     )
     for event in events:
@@ -511,9 +522,11 @@ def iter_daily_study(
     yield ("done", task)
 
 
-def run_daily_study(conn: sqlite3.Connection, *, force: bool = False) -> dict[str, Any]:
+def run_daily_study(
+    conn: sqlite3.Connection, user_id: int, *, force: bool = False
+) -> dict[str, Any]:
     final_task: dict[str, Any] | None = None
-    for event_type, payload in iter_daily_study(conn, force=force):
+    for event_type, payload in iter_daily_study(conn, user_id, force=force):
         if event_type == "done":
             final_task = payload
     if final_task is None:
@@ -521,9 +534,13 @@ def run_daily_study(conn: sqlite3.Connection, *, force: bool = False) -> dict[st
     return final_task
 
 
-def list_tasks(conn: sqlite3.Connection, status: str = "", limit: int = 20) -> dict[str, Any]:
-    return {"items": list_agent_tasks(conn, status, limit)}
+def list_tasks(
+    conn: sqlite3.Connection, user_id: int, status: str = "", limit: int = 20
+) -> dict[str, Any]:
+    return {"items": list_agent_tasks(conn, user_id, status, limit)}
 
 
-def get_task(conn: sqlite3.Connection, task_id: str) -> dict[str, Any] | None:
-    return get_agent_task(conn, task_id)
+def get_task(
+    conn: sqlite3.Connection, user_id: int, task_id: str
+) -> dict[str, Any] | None:
+    return get_agent_task(conn, user_id, task_id)

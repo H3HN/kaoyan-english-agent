@@ -943,7 +943,6 @@ classDiagram
 | 关系强度 | 实线箭头 `-->` 表示控制流调用；虚线箭头 `..>` 表示依赖；`o--` 表示聚合。`Database o-- ExamPassage` 表示表由同一数据库统一管理，不代表面向对象聚合语义。 |
 | 物理外键与逻辑关联 | `ExamSentence - ExamPassage`、`ExamQuestion - ExamPassage`、`ExamQuestion - ExamSentence`、`SentenceBreakdown - ExamSentence` 在 `db.py` 中有真实 `REFERENCES` 外键；`PracticeRecord.question_id`、`UserVocabWord.spelling`、`PracticeRecord.trap_type`、`BankEvent.passage_id` **没有物理外键**，图中以虚线 `..>` 标注"逻辑关联"。 |
 | 前端类型差异 | 后端 `user_vocab_book` 行经 `word_to_dict` 转换为前端 `Word`：字段 `is_outline → isOutline`、`review_count → reviewCount`、`next_review → nextReview`，并拼接 `id = "w" + id`。 |
-| 未建模内容 | `kaoyan_agent/` 为早期 Streamlit MVP，不参与当前主链路，类图中不展开，避免与主系统混淆。 |
 
 ---
 

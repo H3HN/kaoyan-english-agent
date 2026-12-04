@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from db import connect, init_db
+import auth
 from agent_compare import compare as compare_agent_modes
 from agent_task import (
     SUPPORTED_TASK_TYPES,
@@ -105,7 +106,7 @@ def _cors_origins() -> list[str]:
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins(),
-    allow_credentials=False,
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -152,6 +153,87 @@ def get_db():
 
 DB = Annotated[sqlite3.Connection, Depends(get_db)]
 
+SESSION_COOKIE = "kaoyan_session"
+COOKIE_SECURE = os.getenv("COOKIE_SECURE", "0").strip().lower() in ("1", "true", "yes")
+ALLOW_REGISTRATION = os.getenv("ALLOW_REGISTRATION", "1").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+)
+
+
+class AuthRequest(BaseModel):
+    username: str = Field(min_length=3, max_length=32)
+    password: str = Field(min_length=6, max_length=72)
+
+
+def _set_session_cookie(response: Response, token: str) -> None:
+    response.set_cookie(
+        SESSION_COOKIE,
+        token,
+        max_age=auth.SESSION_DAYS * 86400,
+        httponly=True,
+        samesite="lax",
+        secure=COOKIE_SECURE,
+        path="/",
+    )
+
+
+def require_user(
+    conn: DB,
+    session: str | None = Cookie(default=None, alias=SESSION_COOKIE),
+) -> dict[str, Any]:
+    if not session:
+        raise HTTPException(status_code=401, detail="请先登录")
+    user = auth.get_user_by_session(conn, session)
+    if user is None:
+        raise HTTPException(status_code=401, detail="登录已失效，请重新登录")
+    return user
+
+
+USER = Annotated[dict[str, Any], Depends(require_user)]
+
+
+@app.post("/api/auth/register")
+def auth_register(payload: AuthRequest, response: Response, conn: DB):
+    if not ALLOW_REGISTRATION:
+        raise HTTPException(status_code=403, detail="当前未开放注册")
+    try:
+        user = auth.create_user(conn, payload.username.strip(), payload.password)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    token = auth.create_session(conn, user["id"])
+    _set_session_cookie(response, token)
+    return {"user": user}
+
+
+@app.post("/api/auth/login")
+def auth_login(payload: AuthRequest, response: Response, conn: DB):
+    user = auth.authenticate(conn, payload.username.strip(), payload.password)
+    if user is None:
+        raise HTTPException(status_code=401, detail="用户名或密码错误")
+    auth.purge_expired_sessions(conn)
+    token = auth.create_session(conn, user["id"])
+    _set_session_cookie(response, token)
+    return {"user": user}
+
+
+@app.post("/api/auth/logout")
+def auth_logout(
+    response: Response,
+    conn: DB,
+    session: str | None = Cookie(default=None, alias=SESSION_COOKIE),
+):
+    if session:
+        auth.delete_session(conn, session)
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    return {"ok": True}
+
+
+@app.get("/api/auth/me")
+def auth_me(user: USER):
+    return {"user": user}
+
 
 def _team_cli_only():
     raise HTTPException(status_code=410, detail="题库管理已迁移到团队离线命令行 scripts/question_bank.py，学生接口不接受导入或管理操作")
@@ -165,6 +247,10 @@ class ChatRequest(BaseModel):
 
 class SentenceRequest(BaseModel):
     sentence_id: str = Field(min_length=1, max_length=80)
+
+
+class CustomSentenceRequest(BaseModel):
+    text: str = Field(min_length=3, max_length=1200)
 
 
 class OptionsRequest(BaseModel):
@@ -274,8 +360,8 @@ def meta(conn: DB):
 
 
 @app.get("/api/state")
-def state(conn: DB):
-    return get_state(conn)
+def state(conn: DB, user: USER):
+    return get_state(conn, user["id"])
 
 
 @app.get("/api/sentences")
@@ -380,8 +466,12 @@ def sentence_breakdown(sentence_id: str, conn: DB):
     ).fetchone()
     if cached:
         data = json.loads(cached["data_json"])
-        data["llmUsed"] = bool(cached["llm_used"])
-        return data
+        llm_used = bool(cached["llm_used"])
+        # 旧版本把降级兜底结果也写进了缓存；配置 Key 后必须重新生成，
+        # 否则该句会一直停留在“第 2–5 步不可用”。
+        if llm_used or not llm_status()["llm_configured"]:
+            data["llmUsed"] = llm_used
+            return data
 
     text = row["text"]
     words = [word for word in re.split(r"\s+", text) if word]
@@ -414,12 +504,60 @@ def sentence_breakdown(sentence_id: str, conn: DB):
             "isLong": bool(data.get("isLong", len(words) >= 25)),
         }
     )
-    conn.execute(
-        "INSERT OR REPLACE INTO sentence_breakdowns (sentence_id, data_json, llm_used) VALUES (?, ?, ?)",
-        (sentence_id, json.dumps(data, ensure_ascii=False), 1 if llm_used else 0),
-    )
-    conn.commit()
+    # 只缓存模型生成的成功结果；降级兜底不落库，配置 Key 或恢复网络后
+    # 下一次打开同一句仍会重试，而不是永久返回兜底内容。
+    if llm_used:
+        conn.execute(
+            "INSERT OR REPLACE INTO sentence_breakdowns (sentence_id, data_json, llm_used) VALUES (?, ?, 1)",
+            (sentence_id, json.dumps(data, ensure_ascii=False)),
+        )
+        conn.commit()
     data["llmUsed"] = llm_used
+    return data
+
+
+@app.post("/api/sentences/custom/breakdown")
+def custom_sentence_breakdown(payload: CustomSentenceRequest, user: USER):
+    """拆解用户自行输入的句子；不写题库，也不落缓存。"""
+    text = " ".join(payload.text.split())
+    words = [word for word in text.split(" ") if word]
+    if not 3 <= len(words) <= 80:
+        raise HTTPException(status_code=422, detail="请输入 3–80 个单词的英文句子")
+
+    generated = analyze_sentence_breakdown(text)
+    llm_used = bool(generated)
+    if generated:
+        data = generated
+    else:
+        data = {
+            "isLong": len(words) >= 25,
+            "main": text,
+            "mainNote": (
+                "模型暂时没有返回有效拆解，请稍后重试。"
+                if llm_status()["llm_configured"]
+                else "自定义句子需要配置 LLM_API_KEY 后才能生成完整拆解。"
+            ),
+            "clauseNote": "兜底模式不提供从句与修饰划分。",
+            "clauses": [],
+            "modifiers": [],
+            "translation": "",
+            "translationLayers": [],
+            "grammar": [],
+            "examPoints": ["先找谓语，再判断从句修饰对象。"],
+            "tree": [{"role": "整句", "label": text}],
+            "segments": [{"text": text, "tone": "slate", "label": ""}],
+        }
+    data.update(
+        {
+            "id": "custom",
+            "index": 0,
+            "source": "自定义输入",
+            "original": text,
+            "wordCount": len(words),
+            "isLong": bool(data.get("isLong", len(words) >= 25)),
+            "llmUsed": llm_used,
+        }
+    )
     return data
 
 
@@ -446,27 +584,28 @@ def sentence_workflow(payload: SentenceRequest, conn: DB):
 
 
 @app.post("/api/workflow/options")
-def options_workflow(payload: OptionsRequest, conn: DB):
-    result = run_options_workflow(conn, payload.question_id, payload.user_answer)
+def options_workflow(payload: OptionsRequest, conn: DB, user: USER):
+    result = run_options_workflow(conn, user["id"], payload.question_id, payload.user_answer)
     if not result:
         raise HTTPException(status_code=404, detail="question not found")
     return result
 
 
 @app.post("/api/workflow/chat")
-def chat_workflow(payload: ChatRequest, conn: DB):
-    return run_chat_workflow(conn, payload.message, payload.context_id)
+def chat_workflow(payload: ChatRequest, conn: DB, user: USER):
+    return run_chat_workflow(conn, user["id"], payload.message, payload.context_id)
 
 
 @app.get("/api/wordbook")
-def wordbook(conn: DB):
-    return {"items": get_state(conn)["words"]}
+def wordbook(conn: DB, user: USER):
+    return {"items": get_state(conn, user["id"])["words"]}
 
 
 @app.post("/api/wordbook")
-def create_word(payload: WordCreateRequest, conn: DB):
+def create_word(payload: WordCreateRequest, conn: DB, user: USER):
     word, trace = add_to_vocab_book(
         conn,
+        user["id"],
         payload.spelling,
         context=payload.context,
         source=payload.source,
@@ -475,77 +614,80 @@ def create_word(payload: WordCreateRequest, conn: DB):
 
 
 @app.delete("/api/wordbook/{spelling}")
-def delete_word(spelling: str, conn: DB):
-    removed = remove_word(conn, spelling)
+def delete_word(spelling: str, conn: DB, user: USER):
+    removed = remove_word(conn, user["id"], spelling)
     if not removed:
         raise HTTPException(status_code=404, detail="word not found")
     return {"ok": True, "spelling": spelling}
 
 
 @app.post("/api/wordbook/review")
-def review_vocab(payload: ReviewRequest, conn: DB):
-    updated = review_word(conn, payload.spelling, payload.remembered)
+def review_vocab(payload: ReviewRequest, conn: DB, user: USER):
+    updated = review_word(conn, user["id"], payload.spelling, payload.remembered)
     if not updated:
         raise HTTPException(status_code=404, detail="word not found")
     return {"ok": True, "word": updated}
 
 
 @app.post("/api/records")
-def create_record(payload: RecordRequest, conn: DB):
+def create_record(payload: RecordRequest, conn: DB, user: USER):
     question = get_question(conn, payload.question_id)
     if not question:
         raise HTTPException(status_code=404, detail="published question not found")
     if payload.user_answer not in LETTERS:
         raise HTTPException(status_code=422, detail="answer must be A/B/C/D")
-    record, _ = record_option_attempt(conn, question, payload.user_answer)
+    record, _ = record_option_attempt(conn, user["id"], question, payload.user_answer)
     return {"ok": True, "record": record}
 
 
 
 @app.get("/api/report")
-def report(conn: DB):
-    return get_report(conn)
+def report(conn: DB, user: USER):
+    return get_report(conn, user["id"])
 
 
 @app.get("/api/insights")
-def insights(conn: DB):
-    return get_insights(conn)
+def insights(conn: DB, user: USER):
+    return get_insights(conn, user["id"])
 
 
 @app.get("/api/plan")
 def plan(
     conn: DB,
+    user: USER,
     week_offset: int = Query(default=0, ge=-8, le=8),
 ):
-    return get_plan(conn, week_offset)
+    return get_plan(conn, user["id"], week_offset)
 
 
 @app.post("/api/plan/generate")
 def plan_generate(
     conn: DB,
+    user: USER,
     force: bool = Query(default=False),
 ):
-    return generate_plan(conn, force=force)
+    return generate_plan(conn, user["id"], force=force)
 
 
 @app.post("/api/plan/items/{item_id}/done")
-def plan_item_done(item_id: int, payload: PlanItemDoneRequest, conn: DB):
-    result = mark_item_done(conn, item_id, payload.done)
+def plan_item_done(item_id: int, payload: PlanItemDoneRequest, conn: DB, user: USER):
+    result = mark_item_done(conn, user["id"], item_id, payload.done)
     if result is None:
         raise HTTPException(status_code=404, detail="plan item not found")
     return result
 
 
 @app.get("/api/plan/settings")
-def plan_settings(conn: DB):
-    return get_or_create_settings(conn)
+def plan_settings(conn: DB, user: USER):
+    return get_or_create_settings(conn, user["id"])
 
 
 @app.put("/api/plan/settings")
-def plan_settings_update(payload: PlanSettingsRequest, conn: DB):
+def plan_settings_update(payload: PlanSettingsRequest, conn: DB, user: USER):
     try:
         return update_settings(
             conn,
+            user["id"],
             payload.exam_date,
             payload.daily_minutes,
             payload.target_score,
@@ -720,7 +862,7 @@ def tool_search_exams(
 
 
 @app.post("/api/agent/compare")
-def agent_compare(payload: AgentCompareRequest, conn: DB):
+def agent_compare(payload: AgentCompareRequest, conn: DB, user: USER):
     try:
         return compare_agent_modes(conn, payload.kind, payload.id)
     except LookupError as exc:
@@ -728,19 +870,19 @@ def agent_compare(payload: AgentCompareRequest, conn: DB):
 
 
 @app.post("/api/agent/tasks")
-def agent_task_create(payload: AgentTaskRequest, conn: DB):
+def agent_task_create(payload: AgentTaskRequest, conn: DB, user: USER):
     if payload.task_type not in SUPPORTED_TASK_TYPES:
         raise HTTPException(status_code=422, detail=f"unsupported task_type: {payload.task_type}")
-    return run_daily_study(conn, force=payload.force)
+    return run_daily_study(conn, user["id"], force=payload.force)
 
 
 @app.post("/api/agent/tasks/stream")
-def agent_task_stream(payload: AgentTaskRequest, conn: DB):
+def agent_task_stream(payload: AgentTaskRequest, conn: DB, user: USER):
     if payload.task_type not in SUPPORTED_TASK_TYPES:
         raise HTTPException(status_code=422, detail=f"unsupported task_type: {payload.task_type}")
 
     def event_stream():
-        for kind, data in iter_daily_study(conn, force=payload.force):
+        for kind, data in iter_daily_study(conn, user["id"], force=payload.force):
             yield f"event: {kind}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(
@@ -753,15 +895,16 @@ def agent_task_stream(payload: AgentTaskRequest, conn: DB):
 @app.get("/api/agent/tasks")
 def agent_task_list(
     conn: DB,
+    user: USER,
     status: str = Query(default="", max_length=20),
     limit: int = Query(default=20, ge=1, le=100),
 ):
-    return list_tasks(conn, status.strip(), limit)
+    return list_tasks(conn, user["id"], status.strip(), limit)
 
 
 @app.get("/api/agent/tasks/{task_id}")
-def agent_task_detail(task_id: str, conn: DB):
-    task = get_task(conn, task_id)
+def agent_task_detail(task_id: str, conn: DB, user: USER):
+    task = get_task(conn, user["id"], task_id)
     if not task:
         raise HTTPException(status_code=404, detail="agent task not found")
     return task

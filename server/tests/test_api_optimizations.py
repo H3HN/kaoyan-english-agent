@@ -9,6 +9,7 @@ Synthetic fixtures only; no real exam content, no network, no app.db.
 import json
 import sqlite3
 import unittest
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -51,6 +52,7 @@ class FullQuestionsTests(unittest.TestCase):
         def override():
             yield self.conn
         api.app.dependency_overrides[api.get_db] = override
+        api.app.dependency_overrides[api.require_user] = lambda: {"id": 1, "username": "test", "created_at": ""}
         self.addCleanup(api.app.dependency_overrides.clear)
         self.client = TestClient(api.app)
         self.addCleanup(self.client.close)
@@ -127,7 +129,7 @@ class ChatLoggingTests(unittest.TestCase):
         return [dict(r) for r in self.conn.execute(sql, params)]
 
     def test_chat_workflow_logs_agent_runs(self):
-        result = run_chat_workflow(self.conn, "解析这个句子的从句", context_id="bank_2025_1_1")
+        result = run_chat_workflow(self.conn, 1, "解析这个句子的从句", context_id="bank_2025_1_1")
         self.assertIn("sections", result)
         rows = self.agent_rows("chat")
         self.assertEqual(len(rows), 1)
@@ -140,7 +142,7 @@ class ChatLoggingTests(unittest.TestCase):
         self.assertIn("tools", logged_output)
 
     def test_chat_forwarded_workflows_are_attributed_to_chat(self):
-        run_chat_workflow(self.conn, "解析这个句子的从句", context_id="bank_2025_1_1")
+        run_chat_workflow(self.conn, 1, "解析这个句子的从句", context_id="bank_2025_1_1")
         sentence_rows = self.agent_rows("sentence")
         options_rows = self.agent_rows("options")
         self.assertEqual(len(sentence_rows), 1)
@@ -157,7 +159,8 @@ class ChatLoggingTests(unittest.TestCase):
         self.assertEqual(json.loads(rows[0]["input_json"])["sentence_id"], sid)
 
     def test_chat_without_context_still_logs(self):
-        run_chat_workflow(self.conn, "你能做什么", context_id="")
+        with patch("workflows.is_configured", return_value=False):
+            run_chat_workflow(self.conn, 1, "你能做什么", context_id="")
         rows = self.agent_rows("chat")
         self.assertEqual(len(rows), 1)
         self.assertFalse(json.loads(rows[0]["output_json"])["llm_used"])

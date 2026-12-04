@@ -77,7 +77,7 @@ class AgentTaskRunnerTests(unittest.TestCase):
 
     def run_task(self, force=True):
         with patch("agent_task.is_configured", return_value=False):
-            return agent_task.run_daily_study(self.conn, force=force)
+            return agent_task.run_daily_study(self.conn, 1, force=force)
 
     def test_daily_task_has_five_ordered_steps(self):
         task = self.run_task()
@@ -97,7 +97,7 @@ class AgentTaskRunnerTests(unittest.TestCase):
 
     def test_task_is_persisted_and_replayable(self):
         task = self.run_task()
-        stored = agent_task.get_task(self.conn, task["task_id"])
+        stored = agent_task.get_task(self.conn, 1, task["task_id"])
         self.assertIsNotNone(stored)
         self.assertEqual(
             [step["step"] for step in stored["steps"]],
@@ -145,20 +145,20 @@ class AgentTaskRunnerTests(unittest.TestCase):
         second = self.run_task(force=False)
         self.assertTrue(second["reused"])
         self.assertEqual(first["task_id"], second["task_id"])
-        self.assertEqual(len(agent_task.list_tasks(self.conn)["items"]), 1)
+        self.assertEqual(len(agent_task.list_tasks(self.conn, 1)["items"]), 1)
 
     def test_force_creates_new_task(self):
         first = self.run_task()
         second = self.run_task()
         self.assertFalse(second["reused"])
         self.assertNotEqual(first["task_id"], second["task_id"])
-        self.assertEqual(len(agent_task.list_tasks(self.conn)["items"]), 2)
+        self.assertEqual(len(agent_task.list_tasks(self.conn, 1)["items"]), 2)
 
     def test_empty_bank_degrades_without_exception(self):
         empty = make_conn(published=False)
         self.addCleanup(empty.close)
         with patch("agent_task.is_configured", return_value=False):
-            task = agent_task.run_daily_study(empty, force=True)
+            task = agent_task.run_daily_study(empty, 1, force=True)
         self.assertEqual(task["status"], "degraded")
         self.assertEqual(task["steps"][1]["status"], "failed")
         self.assertEqual(task["steps"][2]["status"], "skipped")
@@ -174,7 +174,7 @@ class AgentTaskRunnerTests(unittest.TestCase):
     def test_diagnose_failure_degrades_task(self):
         with patch("agent_task.get_report", side_effect=RuntimeError("db down")):
             with patch("agent_task.is_configured", return_value=False):
-                task = agent_task.run_daily_study(self.conn, force=True)
+                task = agent_task.run_daily_study(self.conn, 1, force=True)
         self.assertEqual(task["status"], "degraded")
         self.assertEqual(task["steps"][0]["status"], "failed")
         self.assertTrue(all(step["status"] == "skipped" for step in task["steps"][1:4]))
@@ -184,7 +184,7 @@ class AgentTaskRunnerTests(unittest.TestCase):
     def test_compose_failure_marks_task_degraded(self):
         with patch("agent_task._compose", side_effect=RuntimeError("compose down")):
             with patch("agent_task.is_configured", return_value=False):
-                task = agent_task.run_daily_study(self.conn, force=True)
+                task = agent_task.run_daily_study(self.conn, 1, force=True)
         self.assertEqual(task["status"], "degraded")
         self.assertEqual(task["steps"][3]["status"], "failed")
         self.assertEqual(task["steps"][4]["status"], "ok")
@@ -192,20 +192,20 @@ class AgentTaskRunnerTests(unittest.TestCase):
 
     def test_list_tasks_filters_by_status(self):
         self.run_task()
-        self.assertEqual(len(agent_task.list_tasks(self.conn, "succeeded")["items"]), 1)
-        self.assertEqual(len(agent_task.list_tasks(self.conn, "failed")["items"]), 0)
+        self.assertEqual(len(agent_task.list_tasks(self.conn, 1, "succeeded")["items"]), 1)
+        self.assertEqual(len(agent_task.list_tasks(self.conn, 1, "failed")["items"]), 0)
 
     def test_get_task_missing_returns_none(self):
-        self.assertIsNone(agent_task.get_task(self.conn, "task_missing"))
+        self.assertIsNone(agent_task.get_task(self.conn, 1, "task_missing"))
 
     def test_task_input_records_force_flag(self):
         task = self.run_task()
-        stored = agent_task.get_task(self.conn, task["task_id"])
+        stored = agent_task.get_task(self.conn, 1, task["task_id"])
         self.assertTrue(stored["input"]["force"])
 
     def test_steps_json_roundtrip_keeps_citations(self):
         task = self.run_task()
-        stored = agent_task.get_task(self.conn, task["task_id"])
+        stored = agent_task.get_task(self.conn, 1, task["task_id"])
         citation_steps = [step for step in stored["steps"] if step["citations"]]
         self.assertTrue(citation_steps)
         self.assertTrue(all(isinstance(item, dict) for item in citation_steps[0]["citations"]))
@@ -218,8 +218,8 @@ class AgentTaskSelectTests(unittest.TestCase):
 
     def test_select_uses_question_source_sentence(self):
         with patch("agent_task.is_configured", return_value=False):
-            report = agent_task._diagnose(self.conn)[0]
-            material, _, _ = agent_task._select(self.conn, report)
+            report = agent_task._diagnose(self.conn, 1)[0]
+            material, _, _ = agent_task._select(self.conn, 1, report)
         self.assertIn("Alpha beta gamma", material["sentence"]["text"])
         self.assertEqual(material["question"]["number"], 21)
         self.assertTrue(material["words"])
@@ -229,14 +229,14 @@ class AgentTaskSelectTests(unittest.TestCase):
             "SELECT id FROM exam_questions ORDER BY number LIMIT 1"
         ).fetchone()[0]
         self.conn.execute(
-            "INSERT INTO practice_records (question_id, question_type, user_answer,"
+            "INSERT INTO practice_records (user_id, question_id, question_type, user_answer,"
             " correct_answer, is_correct, created_at)"
-            " VALUES (?, '细节题', 'B', 'A', 0, datetime('now'))",
+            " VALUES (1, ?, '细节题', 'B', 'A', 0, datetime('now'))",
             (first_id,),
         )
         self.conn.commit()
-        report = agent_task._diagnose(self.conn)[0]
-        material, _, _ = agent_task._select(self.conn, report)
+        report = agent_task._diagnose(self.conn, 1)[0]
+        material, _, _ = agent_task._select(self.conn, 1, report)
         self.assertNotEqual(material["question"]["id"], first_id)
 
     def test_select_respects_exam_type_preference(self):
@@ -256,20 +256,20 @@ class AgentTaskSelectTests(unittest.TestCase):
             " ('q2', 'p2', 2024, '英语二', 2, 26, '推理题', 'Second question?',"
             " '{}', 'A', '{}', '[]', 's2')"
         )
-        update_settings(self.conn, exam_type="英语二")
+        update_settings(self.conn, 1, exam_type="英语二")
         self.conn.commit()
-        report = agent_task._diagnose(self.conn)[0]
-        material, _, _ = agent_task._select(self.conn, report)
+        report = agent_task._diagnose(self.conn, 1)[0]
+        material, _, _ = agent_task._select(self.conn, 1, report)
         self.assertEqual(material["passage"]["exam_type"], "英语二")
         self.assertEqual(material["sentence"]["id"], "s2")
 
     def test_select_words_prefers_due_words(self):
         self.conn.execute(
-            "INSERT INTO user_vocab_book (spelling, meaning, next_review) VALUES ('zeta', '希腊字母', '2000-01-01T00:00:00')"
+            "INSERT INTO user_vocab_book (user_id, spelling, meaning, next_review) VALUES (1, 'zeta', '希腊字母', '2000-01-01T00:00:00')"
         )
         self.conn.commit()
-        report = agent_task._diagnose(self.conn)[0]
-        words = agent_task._select_words(self.conn, report)
+        report = agent_task._diagnose(self.conn, 1)[0]
+        words = agent_task._select_words(self.conn, 1, report)
         self.assertEqual(words[0]["spelling"], "zeta")
         self.assertEqual(words[0]["source"], "单词本到期")
 

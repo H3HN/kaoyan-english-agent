@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import { Link, NavLink, useLocation } from 'react-router-dom'
 import { useAppStore } from '../store/AppStore'
+import { useAuth } from '../lib/auth'
 import { GlobalDock } from './GlobalDock'
 import { toneStyles, type Tone } from './Tag'
 
@@ -96,6 +97,7 @@ function SidebarContent({
   onNavigate?: () => void
   connected: boolean
 }) {
+  const { user, logout } = useAuth()
   return (
     <div className="flex h-full flex-col px-4 py-6">
       <Link
@@ -202,7 +204,24 @@ function SidebarContent({
 
       <div className="mt-auto pt-6">
         <div className="border-t border-slate-200 pt-4">
-          <p className="text-[11px] font-medium text-slate-500">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="truncate text-[11px] font-semibold text-slate-700">
+                {user?.username ?? ''}
+              </p>
+              <p className="text-[10px] text-slate-400">已登录</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                void logout()
+              }}
+              className="shrink-0 rounded-md border border-slate-200 px-2 py-1 text-[10px] font-medium text-slate-500 transition-colors hover:border-slate-300 hover:text-slate-800"
+            >
+              退出
+            </button>
+          </div>
+          <p className="mt-3 text-[11px] font-medium text-slate-500">
             研英智学 · 考研英语智能备考
           </p>
           <Link

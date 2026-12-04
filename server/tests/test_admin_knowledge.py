@@ -73,6 +73,7 @@ class KnowledgeBaseTests(unittest.TestCase):
             yield self.conn
 
         api.app.dependency_overrides[api.get_db] = override
+        api.app.dependency_overrides[api.require_user] = lambda: {"id": 1, "username": "test", "created_at": ""}
         self.addCleanup(api.app.dependency_overrides.clear)
         self.client = TestClient(api.app)
         self.addCleanup(self.client.close)

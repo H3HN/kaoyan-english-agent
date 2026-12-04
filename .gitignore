@@ -18,8 +18,13 @@ venv/
 # Local databases and SQLite sidecars
 *.db
 *.db-*
+*.db.*
 *.sqlite
 *.sqlite3
+
+# Local only: uploads and verification screenshots
+.uploads/
+.screenshots/
 
 # Local exam PDFs and downloaded artifacts
 *.pdf
@@ -51,9 +56,6 @@ web/dist/
 
 # Local verification screenshots and probes
 _shots/
-
-# Local Streamlit state
-kaoyan_agent/data/
 
 # Local-only course/private material (kept on disk, not in GitHub)
 /团队展示博客.md

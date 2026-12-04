@@ -8,18 +8,11 @@ import {
   type ReactNode,
 } from 'react'
 import type { StudyRecord, Word } from '../types'
-import { seedRecords, seedWords } from '../data/seeds'
 import type { QuestionType } from '../data/content'
 import { api } from '../lib/api'
 
 // 与后端 SM-2 的 interval_days 倍增规则一致：1 → 2 → 4 → 8 → 16 → 30（封顶）。
 export const REVIEW_INTERVALS = [1, 2, 4, 8, 16, 30]
-const STORAGE_KEY = 'kaoyan-studio-v1'
-
-interface PersistedState {
-  words: Word[]
-  records: StudyRecord[]
-}
 
 interface AppStoreValue {
   words: Word[]
@@ -45,41 +38,10 @@ interface AppStoreValue {
 
 const AppStoreContext = createContext<AppStoreValue | null>(null)
 
-function loadPersistedState(): PersistedState | null {
-  if (typeof window === 'undefined') return null
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY)
-    if (!raw) return null
-    const parsed = JSON.parse(raw) as Partial<PersistedState>
-    if (!Array.isArray(parsed.words) || !Array.isArray(parsed.records)) {
-      return null
-    }
-    return { words: parsed.words, records: parsed.records }
-  } catch {
-    return null
-  }
-}
-
 export function AppStoreProvider({ children }: { children: ReactNode }) {
-  const persisted = loadPersistedState()
-  const [words, setWords] = useState<Word[]>(
-    () => persisted?.words ?? seedWords,
-  )
-  const [records, setRecords] = useState<StudyRecord[]>(
-    () => persisted?.records ?? seedRecords,
-  )
+  const [words, setWords] = useState<Word[]>([])
+  const [records, setRecords] = useState<StudyRecord[]>([])
   const [connected, setConnected] = useState(false)
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({ words, records }),
-      )
-    } catch {
-      // Storage can be unavailable in private browsing; demo still works in memory.
-    }
-  }, [words, records])
 
   const refresh = useCallback(async () => {
     try {

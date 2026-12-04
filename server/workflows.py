@@ -178,6 +178,7 @@ def run_sentence_workflow(
 
 def run_options_workflow(
     conn: sqlite3.Connection,
+    user_id: int,
     question_id: str,
     user_answer: str | None = None,
     *,
@@ -194,7 +195,7 @@ def run_options_workflow(
     )
     query = source["text"][:70] if source else question["content"][:50]
     citations, citation_trace = search_past_exams(conn, query=query, limit=3)
-    record, record_trace = record_option_attempt(conn, question, user_answer)
+    record, record_trace = record_option_attempt(conn, user_id, question, user_answer)
 
     is_correct = (
         None if not user_answer else user_answer == question["correct_answer"]
@@ -237,7 +238,7 @@ def _capability_text(conn: sqlite3.Connection) -> str:
 
 
 def _run_chat_deterministic(
-    conn: sqlite3.Connection, message: str, context_id: str = ""
+    conn: sqlite3.Connection, user_id: int, message: str, context_id: str = ""
 ) -> dict[str, Any]:
     text = message.lower()
     passage, context_sentences, context_questions = _context(conn, context_id)
@@ -271,6 +272,7 @@ def _run_chat_deterministic(
         target = candidates[0]
         word, add_trace = add_to_vocab_book(
             conn,
+            user_id,
             target["word"],
             context=message,
             source="Agent 对话归档",
@@ -403,7 +405,7 @@ def _run_chat_deterministic(
                 "llm_policy": "deterministic",
             }
         question_id = context_questions[0]["id"]
-        result = run_options_workflow(conn, question_id, None, log_source="chat")
+        result = run_options_workflow(conn, user_id, question_id, None, log_source="chat")
         assert result
         option_location = (
             result["source_sentence"]["source"]
@@ -522,7 +524,7 @@ def _run_chat_deterministic(
 
     # 5) 复习计划
     if any(key in message for key in ("计划", "复习", "单词")):
-        report = get_report(conn)
+        report = get_report(conn, user_id)
         due = report["due_words"]
         due_items = [
             f"{item['spelling']}：{item['meaning']}（下次复习 {item['nextReview'][:10]}）"
@@ -656,7 +658,10 @@ def get_trap_knowledge(conn: sqlite3.Connection) -> list[dict[str, Any]]:
 
 
 def run_chat_workflow(
-    conn: sqlite3.Connection, message: str, context_id: str = ""
+    conn: sqlite3.Connection,
+    user_id: int,
+    message: str,
+    context_id: str = "",
 ) -> dict[str, Any]:
     """Deterministic tools first, optional LLM rewrite second.
 
@@ -664,7 +669,7 @@ def run_chat_workflow(
     rewrites the teaching prose, so a failed or hallucinated model call cannot
     break provenance or software state.
     """
-    base = _chat_pipeline(conn, message, context_id)
+    base = _chat_pipeline(conn, user_id, message, context_id)
     _log_run(
         conn,
         "chat",
@@ -682,9 +687,12 @@ def run_chat_workflow(
 
 
 def _chat_pipeline(
-    conn: sqlite3.Connection, message: str, context_id: str = ""
+    conn: sqlite3.Connection,
+    user_id: int,
+    message: str,
+    context_id: str = "",
 ) -> dict[str, Any]:
-    base = _run_chat_deterministic(conn, message, context_id)
+    base = _run_chat_deterministic(conn, user_id, message, context_id)
     if base.get("llm_policy") == "deterministic":
         base["llm_used"] = False
         return base

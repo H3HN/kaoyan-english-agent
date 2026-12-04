@@ -52,6 +52,7 @@ class BankTests(unittest.TestCase):
     def client(self):
         def override(): yield self.conn
         api.app.dependency_overrides[api.get_db]=override
+        api.app.dependency_overrides[api.require_user]=lambda:{"id":1,"username":"test","created_at":""}
         self.addCleanup(api.app.dependency_overrides.clear)
         client=TestClient(api.app)
         self.addCleanup(client.close)
@@ -68,7 +69,7 @@ class BankTests(unittest.TestCase):
         self.assertEqual(list_sentences(self.conn),[])
         self.assertEqual(search_past_exams(self.conn,query="People")[0],[])
         self.assertEqual(_context(self.conn,pid),(None,[],[]))
-        self.assertIsNone(run_options_workflow(self.conn,qid))
+        self.assertIsNone(run_options_workflow(self.conn, 1, qid))
         self.assertIsNone(run_sentence_workflow(self.conn,sid))
         meta=get_meta(self.conn)
         self.assertEqual(meta["passage_count"],0)
@@ -140,7 +141,7 @@ class BankTests(unittest.TestCase):
         pid=self.put()
         self.publish(pid)
         qid=f"{pid}_q21"
-        self.conn.execute("INSERT INTO practice_records (question_id,question_type,user_answer,correct_answer,is_correct) VALUES (?,?,?,?,?)",(qid,"细节题","A","A",1))
+        self.conn.execute("INSERT INTO practice_records (user_id,question_id,question_type,user_answer,correct_answer,is_correct) VALUES (1,?,?,?,?,?)",(qid,"细节题","A","A",1))
         sid=self.conn.execute("SELECT id FROM exam_sentences LIMIT 1").fetchone()[0]
         self.conn.execute("INSERT INTO sentence_breakdowns (sentence_id,data_json) VALUES (?,?)",(sid,"{}"))
         self.conn.commit()
@@ -239,6 +240,40 @@ class BankTests(unittest.TestCase):
         response=self.client().post("/api/records",json={"question_id":f"{pid}_q21","question_type":"细节题","user_answer":"B","correct_answer":"B"})
         self.assertEqual(response.status_code,200)
         self.assertFalse(response.json()["record"]["isCorrect"])
+
+
+    def test_custom_sentence_breakdown_does_not_touch_bank(self):
+        generated = {
+            "isLong": True,
+            "main": "Although the data are limited",
+            "mainNote": "让步状语从句 + 主句",
+            "clauseNote": "",
+            "clauses": [],
+            "modifiers": [],
+            "translation": "尽管数据有限，作者仍认为趋势真实存在。",
+            "translationLayers": [],
+            "grammar": [],
+            "examPoints": [],
+            "tree": [{"role": "整句", "label": "Although the data are limited"}],
+            "segments": [{"text": "Although the data are limited", "tone": "slate"}],
+        }
+        client=self.client()
+        with patch.object(api,"analyze_sentence_breakdown",return_value=generated):
+            response=client.post(
+                "/api/sentences/custom/breakdown",
+                json={"text":"Although the data are limited, the authors argue that the trend is real."},
+            )
+        self.assertEqual(response.status_code,200)
+        data=response.json()
+        self.assertTrue(data["llmUsed"])
+        self.assertEqual(data["source"],"自定义输入")
+        self.assertEqual(data["original"],"Although the data are limited, the authors argue that the trend is real.")
+        self.assertGreater(data["wordCount"],3)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM sentence_breakdowns").fetchone()[0],0)
+        self.assertEqual(
+            client.post("/api/sentences/custom/breakdown",json={"text":"too short"}).status_code,
+            422,
+        )
 
 
 if __name__=="__main__": unittest.main()

@@ -157,22 +157,25 @@ npm run preview
 VITE_API_BASE=https://your-api.example.com/api npm run build
 ```
 
-## 8. 启动旧版 Streamlit（可选）
+## 8. 账号与多用户
 
-当前主力前端是 React；Streamlit 仅保留为早期 MVP。
+打开前端后会先进入登录页，需要登录后才能使用学习功能。每个账号的单词本、练习记录、学习计划和 Agent 任务相互隔离；题库内容全站共享。
 
-```bash
-pip install -r kaoyan_agent/requirements.txt
-cd kaoyan_agent
-../.venv/bin/streamlit run app.py \
-  --server.port 8501 \
-  --server.address 0.0.0.0 \
-  --server.headless true
+首次初始化会创建默认账号承接原有演示数据：
+
+```text
+用户名：demo
+密码：demo123456
 ```
 
-打开 http://localhost:8501。
+上线或多人使用前务必修改默认密码：
 
-根目录 `./run.sh` 只启动 Streamlit，不会启动 FastAPI 或 React；需要 Web 工作台时按第 6、7 节分别启动。
+```powershell
+cd server
+..\.venv\Scripts\python.exe scripts/set_password.py --username demo --password 你的新密码
+```
+
+注册开关与会话配置见 `server/.env`。已有数据库首次启动会自动迁移，旧单词、记录、计划和设置归入默认账号。
 
 ## 9. 配置项速查
 
@@ -181,11 +184,15 @@ cd kaoyan_agent
 | `LLM_API_KEY` | `server/.env` | 空 | DeepSeek Key；空则降级 |
 | `LLM_BASE_URL` | `server/.env` | `https://api.deepseek.com/v1` | OpenAI 兼容地址 |
 | `LLM_MODEL` | `server/.env` | `deepseek-chat` | 模型名 |
+| `DEFAULT_USERNAME` | `server/.env` | `demo` | 无账号时创建的默认用户名 |
+| `DEFAULT_USER_PASSWORD` | `server/.env` | `demo123456` | 默认账号初始密码，仅首次生效 |
+| `SESSION_DAYS` | `server/.env` | `30` | 登录会话有效期（天） |
+| `ALLOW_REGISTRATION` | `server/.env` | `1` | 是否开放注册 |
+| `COOKIE_SECURE` | `server/.env` | `0` | HTTPS 部署时设为 `1` |
 | `VITE_API_BASE` | 前端构建环境 | `/api` | 生产 API 前缀 |
 | 数据库 | `server/data/app.db` | 自动创建 | SQLite，已忽略 |
 | 后端端口 | 启动命令 | `8000` | Uvicorn |
 | 前端端口 | `web/vite.config.ts` | `5173` | Vite |
-| Streamlit 端口 | 启动命令 | `8501` | 旧版 |
 
 ## 10. 重置与备份
 
@@ -275,4 +282,4 @@ lsof -i :5173
 - `.env`、`*.db`、`*.pdf`、日志、截图、构建产物均在 `.gitignore` 中。
 - 不要把 `LLM_API_KEY` 发给别人，也不要写进前端变量。
 - 仓库是公开仓库，测试快照包含课程用真题全文；不要把它再分发到公开渠道。
-- 当前没有登录、多用户隔离和权限系统，不要直接部署到公网多用户环境。
+- 已有用户名密码登录和按账号隔离的学习数据；公网部署前仍须修改默认账号密码、`ADMIN_TOKEN`，并配置 HTTPS 与访问频率限制。

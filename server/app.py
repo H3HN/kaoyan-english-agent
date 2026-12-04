@@ -90,7 +90,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="研英智学 Agent API",
     description="考研英语领域知识库、工具调用与工作流服务",
-    version="1.0.0-beta",
+    version="1.1.0-beta",
     lifespan=lifespan,
 )
 
@@ -256,7 +256,7 @@ def root():
         return FileResponse(WEB_DIST / "index.html")
     return {
         "service": "研英智学 Agent API",
-        "version": "1.0.0-beta",
+        "version": "1.1.0-beta",
         "docs": "/docs",
         "health": "/api/health",
     }

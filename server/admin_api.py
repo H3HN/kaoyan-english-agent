@@ -4,6 +4,7 @@ Functions here stay HTTP-agnostic: authentication is enforced in app.py and the
 offline CLI keeps using question_bank.py directly. All writes reuse the existing
 question-bank state machine so bank_events remains the authoritative audit trail.
 """
+import json
 import os
 import sqlite3
 from datetime import date, datetime, timedelta
@@ -553,6 +554,54 @@ def get_monitor(conn: sqlite3.Connection, days: int = 7) -> dict[str, Any]:
         (datetime.now().isoformat(timespec="seconds"),),
     ).fetchone()[0]
 
+    task_total = conn.execute("SELECT COUNT(*) FROM agent_tasks").fetchone()[0]
+    task_succeeded = conn.execute(
+        "SELECT COUNT(*) FROM agent_tasks WHERE status = 'succeeded'"
+    ).fetchone()[0]
+    task_llm = conn.execute(
+        "SELECT COUNT(*) FROM agent_tasks WHERE llm_used = 1"
+    ).fetchone()[0]
+    task_by_status = [
+        {"status": row["status"], "count": row["c"]}
+        for row in conn.execute(
+            "SELECT status, COUNT(*) AS c FROM agent_tasks "
+            "GROUP BY status ORDER BY c DESC, status"
+        ).fetchall()
+    ]
+    task_daily = _daily_counts(
+        conn, "SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS c "
+        "FROM agent_tasks GROUP BY day", days,
+    )
+    durations: list[int] = []
+    for row in conn.execute("SELECT steps_json FROM agent_tasks").fetchall():
+        try:
+            steps = json.loads(row["steps_json"])
+            durations.append(
+                sum(int(step.get("duration_ms", 0)) for step in steps)
+            )
+        except (json.JSONDecodeError, TypeError, ValueError):
+            continue
+    recent_tasks = []
+    for row in conn.execute(
+        "SELECT id, task_type, status, reason, llm_used, created_at, steps_json "
+        "FROM agent_tasks ORDER BY created_at DESC, id DESC LIMIT 10"
+    ).fetchall():
+        try:
+            step_count = len(json.loads(row["steps_json"]))
+        except (json.JSONDecodeError, TypeError):
+            step_count = 0
+        recent_tasks.append(
+            {
+                "task_id": row["id"],
+                "task_type": row["task_type"],
+                "status": row["status"],
+                "reason": row["reason"],
+                "llm_used": bool(row["llm_used"]),
+                "created_at": row["created_at"],
+                "step_count": step_count,
+            }
+        )
+
     return {
         "days": days,
         "runs": {
@@ -577,4 +626,19 @@ def get_monitor(conn: sqlite3.Connection, days: int = 7) -> dict[str, Any]:
             else 0,
         },
         "wordbook": {"total": wordbook_total, "due": due_words},
+        "tasks": {
+            "total": task_total,
+            "succeeded": task_succeeded,
+            "success_rate": round(task_succeeded / task_total, 2)
+            if task_total
+            else 0,
+            "llm_used": task_llm,
+            "llm_ratio": round(task_llm / task_total, 2) if task_total else 0,
+            "avg_duration_ms": int(round(sum(durations) / len(durations)))
+            if durations
+            else 0,
+            "by_status": task_by_status,
+            "daily": task_daily,
+            "recent": recent_tasks,
+        },
     }

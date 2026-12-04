@@ -320,6 +320,7 @@ export interface PlanResponse {
 }
 
 export interface PlanSettings {
+  exam_type: string
   exam_date: string
   daily_minutes: number
   target_score: number
@@ -375,6 +376,17 @@ export interface AgentTaskSection {
   code?: string
 }
 
+export interface AgentTaskTargets {
+  passage_id: string
+  passage_label: string
+  sentence_id: string
+  sentence_preview: string
+  question_id: string
+  question_number: number
+  question_type: string
+  words: { spelling: string; meaning: string; source: string }[]
+}
+
 export interface AgentTask {
   task_id: string
   task_type: string
@@ -385,6 +397,7 @@ export interface AgentTask {
     intro: string
     sections: AgentTaskSection[]
     citations: Citation[]
+    targets: AgentTaskTargets
   }
   llm_used: boolean
   reason: string
@@ -418,26 +431,44 @@ export interface AgentCompareResponse {
   delta: Record<string, number> | null
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${BASE}${path}`, {
-    headers: {
-      'Content-Type': 'application/json',
-      ...(init?.headers ?? {}),
-    },
-    ...init,
-  })
-  if (!response.ok) {
-    const body = await response.json().catch(() => null)
-    const detail = body?.detail
-    const message = typeof detail === 'string'
-      ? detail
-      : Array.isArray(detail)
-        ? detail.map((item: { msg?: string }) => item.msg ?? '字段无效').join('；')
-        : [detail?.message, ...(detail?.issues ?? [])].filter(Boolean).join('；')
-    throw new Error(message || `API ${response.status}：请求失败`)
-
+async function request<T>(
+  path: string,
+  init?: RequestInit,
+  timeoutMs = 30000,
+): Promise<T> {
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const response = await fetch(`${BASE}${path}`, {
+      headers: {
+        'Content-Type': 'application/json',
+        ...(init?.headers ?? {}),
+      },
+      ...init,
+      signal: init?.signal ?? controller.signal,
+    })
+    if (!response.ok) {
+      const body = await response.json().catch(() => null)
+      const detail = body?.detail
+      const message = typeof detail === 'string'
+        ? detail
+        : Array.isArray(detail)
+          ? detail.map((item: { msg?: string }) => item.msg ?? '字段无效').join('；')
+          : [detail?.message, ...(detail?.issues ?? [])].filter(Boolean).join('；')
+      throw new Error(message || `API ${response.status}：请求失败`)
+    }
+    return (await response.json()) as T
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') {
+      throw new Error('请求超时，请稍后重试')
+    }
+    if (error instanceof TypeError) {
+      throw new Error('无法连接到服务器，请检查网络或稍后重试')
+    }
+    throw error
+  } finally {
+    window.clearTimeout(timer)
   }
-  return (await response.json()) as T
 }
 
 export const api = {
@@ -496,25 +527,37 @@ export const api = {
     }),
 
   runSentence: (sentenceId: string) =>
-    request<SentenceWorkflow>('/workflow/sentence', {
-      method: 'POST',
-      body: JSON.stringify({ sentence_id: sentenceId }),
-    }),
+    request<SentenceWorkflow>(
+      '/workflow/sentence',
+      {
+        method: 'POST',
+        body: JSON.stringify({ sentence_id: sentenceId }),
+      },
+      60000,
+    ),
 
   runOptions: (questionId: string, userAnswer?: string | null) =>
-    request<OptionWorkflow>('/workflow/options', {
-      method: 'POST',
-      body: JSON.stringify({
-        question_id: questionId,
-        user_answer: userAnswer ?? null,
-      }),
-    }),
+    request<OptionWorkflow>(
+      '/workflow/options',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          question_id: questionId,
+          user_answer: userAnswer ?? null,
+        }),
+      },
+      60000,
+    ),
 
   chat: (message: string, contextId: string) =>
-    request<ChatWorkflow>('/workflow/chat', {
-      method: 'POST',
-      body: JSON.stringify({ message, context_id: contextId }),
-    }),
+    request<ChatWorkflow>(
+      '/workflow/chat',
+      {
+        method: 'POST',
+        body: JSON.stringify({ message, context_id: contextId }),
+      },
+      60000,
+    ),
 
   addWord: (payload: {
     spelling: string
@@ -592,6 +635,58 @@ export const api = {
       body: JSON.stringify({ task_type: 'daily_study', force }),
     }),
 
+  runAgentTaskStream: async (
+    force: boolean,
+    onStep: (step: AgentTaskStep) => void,
+  ): Promise<AgentTask> => {
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => controller.abort(), 60000)
+    try {
+      const response = await fetch(`${BASE}/agent/tasks/stream`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ task_type: 'daily_study', force }),
+        signal: controller.signal,
+      })
+      if (!response.ok || !response.body) {
+        throw new Error(`流式任务启动失败（${response.status}）`)
+      }
+      const reader = response.body.getReader()
+      const decoder = new TextDecoder()
+      let buffer = ''
+      let finalTask: AgentTask | null = null
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        const blocks = buffer.split('\n\n')
+        buffer = blocks.pop() ?? ''
+        for (const block of blocks) {
+          const lines = block.split('\n')
+          const eventLine = lines.find((line) => line.startsWith('event:'))
+          const dataLine = lines.find((line) => line.startsWith('data:'))
+          if (!eventLine || !dataLine) continue
+          const event = eventLine.slice(6).trim()
+          const payload = JSON.parse(dataLine.slice(5).trim())
+          if (event === 'step') onStep(payload as AgentTaskStep)
+          if (event === 'done') finalTask = payload as AgentTask
+        }
+      }
+      if (!finalTask) throw new Error('流式任务未返回完整结果')
+      return finalTask
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') {
+        throw new Error('流式任务超时，请重试')
+      }
+      if (error instanceof TypeError) {
+        throw new Error('无法连接到服务器，请检查网络或稍后重试')
+      }
+      throw error
+    } finally {
+      window.clearTimeout(timer)
+    }
+  },
+
   listAgentTasks: (status = '', limit = 10) => {
     const search = new URLSearchParams()
     if (status) search.set('status', status)
@@ -603,8 +698,12 @@ export const api = {
     request<AgentTask>(`/agent/tasks/${encodeURIComponent(taskId)}`),
 
   compareAgentModes: (kind: 'sentence' | 'option', id: string) =>
-    request<AgentCompareResponse>('/agent/compare', {
-      method: 'POST',
-      body: JSON.stringify({ kind, id }),
-    }),
+    request<AgentCompareResponse>(
+      '/agent/compare',
+      {
+        method: 'POST',
+        body: JSON.stringify({ kind, id }),
+      },
+      60000,
+    ),
 }

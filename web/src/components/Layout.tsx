@@ -32,21 +32,41 @@ type NavItem = {
   accent?: Tone
 }
 
-const navItems: NavItem[] = [
-  { to: '/', label: '首页', icon: LayoutDashboard, end: true, tone: 'home' },
-  { to: '/sentence', label: '长难句拆解', icon: ScanText, tone: 'feature', accent: 'blue' },
-  { to: '/options', label: '阅读真题训练', icon: Target, tone: 'feature', accent: 'emerald' },
-  { to: '/agent', label: 'Agent 任务台', icon: Bot, tone: 'feature', accent: 'violet' },
-  { to: '/chat', label: 'AI 对话', icon: MessageSquareText, tone: 'feature', accent: 'violet' },
-  { to: '/plan', label: '学习计划', icon: CalendarCheck, tone: 'feature', accent: 'blue' },
-  { to: '/wordbook', label: '我的单词本', icon: BookMarked, tone: 'feature', accent: 'amber' },
-  { to: '/library', label: '资料库', icon: Layers },
-  { to: '/report', label: '学习报告', icon: BarChart3 },
-  { to: '/knowledge', label: '领域知识库', icon: LibraryBig },
+type NavGroup = {
+  title: string
+  items: NavItem[]
+}
+
+const navGroups: NavGroup[] = [
+  {
+    title: '今日学习',
+    items: [
+      { to: '/', label: '首页', icon: LayoutDashboard, end: true, tone: 'home' },
+      { to: '/agent', label: 'Agent 任务台', icon: Bot, tone: 'feature', accent: 'violet' },
+      { to: '/plan', label: '学习计划', icon: CalendarCheck, tone: 'feature', accent: 'blue' },
+    ],
+  },
+  {
+    title: '核心训练',
+    items: [
+      { to: '/sentence', label: '长难句拆解', icon: ScanText, tone: 'feature', accent: 'blue' },
+      { to: '/options', label: '阅读真题训练', icon: Target, tone: 'feature', accent: 'emerald' },
+      { to: '/chat', label: 'AI 对话', icon: MessageSquareText, tone: 'feature', accent: 'violet' },
+      { to: '/wordbook', label: '我的单词本', icon: BookMarked, tone: 'feature', accent: 'amber' },
+    ],
+  },
+  {
+    title: '复盘沉淀',
+    items: [
+      { to: '/report', label: '学习报告', icon: BarChart3 },
+      { to: '/library', label: '资料库', icon: Layers },
+      { to: '/knowledge', label: '领域知识库', icon: LibraryBig },
+    ],
+  },
 ]
 
 const pageTitles: Record<string, string> = {
-  '/': '研英智学 · 考研英语 Agent',
+  '/': '研英智学 · 考研英语智能备考',
   '/sentence': '长难句拆解 · 研英智学',
   '/options': '阅读真题训练 · 研英智学',
   '/library': '资料库 · 研英智学',
@@ -96,115 +116,101 @@ function SidebarContent({
         </span>
       </Link>
 
-      <div className="mt-5 rounded-lg border border-slate-200 bg-slate-50/80 px-3 py-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] text-slate-500">服务状态</span>
-          <span
-            className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-medium ${
-              connected
-                ? 'bg-emerald-50 text-emerald-700'
-                : 'bg-amber-50 text-amber-700'
-            }`}
-          >
-            <span
-              className={`h-1.5 w-1.5 rounded-full ${
-                connected ? 'bg-emerald-500' : 'bg-amber-500'
-              }`}
-            />
-            {connected ? '已连接' : '本地模式'}
-          </span>
-        </div>
-        <p className="mt-1.5 text-[10px] leading-relaxed text-slate-400">
-          {connected
-            ? 'SQLite · FastAPI · 领域知识库'
-            : '本地演示数据 · 启动后端后同步'}
+      {!connected ? (
+        <p className="mt-4 flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[10px] text-amber-700">
+          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
+          本地数据模式，正在连接服务
         </p>
-      </div>
+      ) : null}
 
-      <div className="mt-7">
-        <p className="px-3 text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-400">
-          学习工作台
-        </p>
-        <nav className="mt-2 space-y-1.5" aria-label="主导航">
-          {navItems.map(({ to, label, icon: Icon, end, tone, accent }) => {
-            const accentStyles = accent ? toneStyles[accent] : null
-            return (
-              <NavLink
-                key={to}
-                to={to}
-                end={end}
-                onClick={onNavigate}
-                className={({ isActive }) => {
-                  const base =
-                    'group flex items-center gap-3 rounded-lg transition-colors'
-                  if (tone === 'home') {
-                    return `${base} px-3.5 py-3.5 text-[15px] font-bold shadow-sm ${
-                      isActive
-                        ? 'bg-slate-900 text-white'
-                        : 'border border-slate-200 bg-white text-slate-900 hover:border-slate-300 hover:bg-slate-50'
-                    }`
-                  }
-                  if (tone === 'feature' && accentStyles) {
-                    return `${base} border px-3 py-2.5 text-[13px] font-semibold shadow-sm ${
-                      isActive
-                        ? `${accentStyles.bar} border-transparent text-white`
-                        : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'
-                    }`
-                  }
-                  return `${base} border border-slate-200 px-3 py-2.5 text-[13px] shadow-sm ${
-                    isActive
-                      ? 'bg-slate-100 font-semibold text-slate-900'
-                      : 'bg-white font-medium text-slate-500 hover:bg-slate-50 hover:text-slate-800'
-                  }`
-                }}
-              >
-                {({ isActive }) => (
-                  <>
-                    <Icon
-                      className={`shrink-0 ${
-                        tone === 'home' ? 'h-5 w-5' : 'h-[18px] w-[18px]'
-                      } ${
+      <div className="mt-6 space-y-6">
+        {navGroups.map((group) => (
+          <div key={group.title}>
+            <p className="px-3 text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-400">
+              {group.title}
+            </p>
+            <nav className="mt-2 space-y-1.5" aria-label={group.title}>
+              {group.items.map(({ to, label, icon: Icon, end, tone, accent }) => {
+                const accentStyles = accent ? toneStyles[accent] : null
+                return (
+                  <NavLink
+                    key={to}
+                    to={to}
+                    end={end}
+                    onClick={onNavigate}
+                    className={({ isActive }) => {
+                      const base =
+                        'group flex items-center gap-3 rounded-lg transition-colors'
+                      if (tone === 'home') {
+                        return `${base} px-3.5 py-3 text-[14px] font-bold shadow-sm ${
+                          isActive
+                            ? 'bg-slate-900 text-white'
+                            : 'border border-slate-200 bg-white text-slate-900 hover:border-slate-300 hover:bg-slate-50'
+                        }`
+                      }
+                      if (tone === 'feature' && accentStyles) {
+                        return `${base} border px-3 py-2.5 text-[13px] font-semibold shadow-sm ${
+                          isActive
+                            ? `${accentStyles.bar} border-transparent text-white`
+                            : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'
+                        }`
+                      }
+                      return `${base} px-3 py-2.5 text-[13px] ${
                         isActive
-                          ? tone === 'home' || tone === 'feature'
-                            ? 'text-white'
-                            : 'text-slate-800'
-                          : accentStyles
-                            ? accentStyles.icon
-                            : tone === 'home'
-                              ? 'text-slate-700'
-                              : 'text-slate-400 group-hover:text-slate-600'
-                      }`}
-                      strokeWidth={tone === 'home' ? 2 : 1.8}
-                    />
-                    <span className="min-w-0 flex-1 truncate">{label}</span>
-                    {isActive ? (
-                      <span
-                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                          tone === 'home' || tone === 'feature'
-                            ? 'bg-white'
-                            : 'bg-slate-800'
-                        }`}
-                      />
-                    ) : null}
-                  </>
-                )}
-              </NavLink>
-            )
-          })}
-        </nav>
+                          ? 'bg-slate-100 font-semibold text-slate-900'
+                          : 'font-medium text-slate-500 hover:bg-slate-50 hover:text-slate-800'
+                      }`
+                    }}
+                  >
+                    {({ isActive }) => (
+                      <>
+                        <Icon
+                          className={`shrink-0 ${
+                            tone === 'home' ? 'h-5 w-5' : 'h-[18px] w-[18px]'
+                          } ${
+                            isActive
+                              ? tone === 'home' || tone === 'feature'
+                                ? 'text-white'
+                                : 'text-slate-800'
+                              : accentStyles
+                                ? accentStyles.icon
+                                : tone === 'home'
+                                  ? 'text-slate-700'
+                                  : 'text-slate-400 group-hover:text-slate-600'
+                          }`}
+                          strokeWidth={tone === 'home' ? 2 : 1.8}
+                        />
+                        <span className="min-w-0 flex-1 truncate">{label}</span>
+                        {isActive ? (
+                          <span
+                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                              tone === 'home' || tone === 'feature'
+                                ? 'bg-white'
+                                : 'bg-slate-800'
+                            }`}
+                          />
+                        ) : null}
+                      </>
+                    )}
+                  </NavLink>
+                )
+              })}
+            </nav>
+          </div>
+        ))}
       </div>
 
       <div className="mt-auto pt-6">
         <div className="border-t border-slate-200 pt-4">
+          <p className="text-[11px] font-medium text-slate-500">
+            研英智学 · 考研英语智能备考
+          </p>
           <Link
             to="/admin/workbench"
-            className="mb-3 flex items-center justify-between rounded-lg border border-slate-200 px-3 py-2 text-[11px] font-medium text-slate-500 transition-colors hover:bg-slate-50 hover:text-slate-800"
+            className="mt-2 inline-block text-[10px] text-slate-400 transition-colors hover:text-slate-600"
           >
-            内容管理台
-            <span className="text-[10px] text-slate-400">管理员</span>
+            内容管理
           </Link>
-          <p className="text-[11px] text-slate-500">福大智联 · 2026 秋</p>
-          <p className="mt-1 text-[10px] text-slate-400">v1.0.0-beta · 前后端分离</p>
         </div>
       </div>
     </div>

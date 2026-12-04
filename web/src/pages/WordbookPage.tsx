@@ -13,6 +13,7 @@ import {
   RefreshCw,
   Trash2,
 } from 'lucide-react'
+import { useSearchParams } from 'react-router-dom'
 import { EmptyState } from '../components/EmptyState'
 import { PageHero } from '../components/PageHero'
 import { ProgressBar } from '../components/ProgressBar'
@@ -36,7 +37,10 @@ function familiarityTone(value: number) {
 export default function WordbookPage() {
   const { words, dueWords, addWord, removeWord, reviewWord, connected } =
     useAppStore()
-  const [tab, setTab] = useState<Tab>('all')
+  const [searchParams] = useSearchParams()
+  const [tab, setTab] = useState<Tab>(
+    searchParams.get('mode') === 'review' ? 'review' : 'all',
+  )
   const [reviewedIds, setReviewedIds] = useState<string[]>([])
   const [sessionIds, setSessionIds] = useState<string[] | null>(null)
   const [revealed, setRevealed] = useState(false)

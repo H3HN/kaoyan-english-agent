@@ -23,7 +23,9 @@ def _now_iso() -> str:
 
 
 def _settings_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+    keys = row.keys()
     return {
+        "exam_type": row["exam_type"] if "exam_type" in keys else "",
         "exam_date": row["exam_date"],
         "daily_minutes": row["daily_minutes"],
         "target_score": row["target_score"],
@@ -44,8 +46,11 @@ def update_settings(
     exam_date: str = "",
     daily_minutes: int = 60,
     target_score: int = 70,
+    exam_type: str = "",
 ) -> dict[str, Any]:
     """Persist planner settings; ``exam_date`` must be YYYY-MM-DD or empty."""
+    if exam_type not in ("", "英语一", "英语二"):
+        raise ValueError("exam_type must be '', '英语一' or '英语二'")
     if exam_date:
         try:
             date.fromisoformat(exam_date)
@@ -53,9 +58,9 @@ def update_settings(
             raise ValueError("exam_date must be YYYY-MM-DD") from exc
     get_or_create_settings(conn)
     conn.execute(
-        "UPDATE plan_settings SET exam_date = ?, daily_minutes = ?, "
+        "UPDATE plan_settings SET exam_type = ?, exam_date = ?, daily_minutes = ?, "
         "target_score = ?, updated_at = ? WHERE id = 1",
-        (exam_date, daily_minutes, target_score, _now_iso()),
+        (exam_type, exam_date, daily_minutes, target_score, _now_iso()),
     )
     conn.commit()
     return get_or_create_settings(conn)

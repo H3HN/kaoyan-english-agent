@@ -170,6 +170,7 @@ CREATE TABLE IF NOT EXISTS study_plans (
 
 CREATE TABLE IF NOT EXISTS plan_settings (
     id INTEGER PRIMARY KEY CHECK (id = 1),
+    exam_type TEXT NOT NULL DEFAULT '',
     exam_date TEXT NOT NULL DEFAULT '',
     daily_minutes INTEGER NOT NULL DEFAULT 60,
     target_score INTEGER NOT NULL DEFAULT 70,
@@ -338,6 +339,9 @@ def migrate_schema(conn: sqlite3.Connection) -> None:
         },
         "agent_tasks": {
             "reason": "TEXT NOT NULL DEFAULT ''",
+        },
+        "plan_settings": {
+            "exam_type": "TEXT NOT NULL DEFAULT ''",
         },
     }
     for table, columns in additions.items():

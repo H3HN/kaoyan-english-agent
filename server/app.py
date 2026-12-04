@@ -10,14 +10,20 @@ from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from db import connect, init_db
 from agent_compare import compare as compare_agent_modes
-from agent_task import SUPPORTED_TASK_TYPES, get_task, list_tasks, run_daily_study
+from agent_task import (
+    SUPPORTED_TASK_TYPES,
+    get_task,
+    iter_daily_study,
+    list_tasks,
+    run_daily_study,
+)
 from admin_api import (
     create_trap_rule as admin_create_trap,
     create_vocab_entry as admin_create_vocab,
@@ -191,6 +197,7 @@ class VocabCheckRequest(BaseModel):
 
 
 class PlanSettingsRequest(BaseModel):
+    exam_type: str = Field(default="", max_length=10)
     exam_date: str = Field(default="", max_length=10)
     daily_minutes: int = Field(default=60, ge=10, le=480)
     target_score: int = Field(default=70, ge=0, le=100)
@@ -542,6 +549,7 @@ def plan_settings_update(payload: PlanSettingsRequest, conn: DB):
             payload.exam_date,
             payload.daily_minutes,
             payload.target_score,
+            payload.exam_type,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
@@ -724,6 +732,22 @@ def agent_task_create(payload: AgentTaskRequest, conn: DB):
     if payload.task_type not in SUPPORTED_TASK_TYPES:
         raise HTTPException(status_code=422, detail=f"unsupported task_type: {payload.task_type}")
     return run_daily_study(conn, force=payload.force)
+
+
+@app.post("/api/agent/tasks/stream")
+def agent_task_stream(payload: AgentTaskRequest, conn: DB):
+    if payload.task_type not in SUPPORTED_TASK_TYPES:
+        raise HTTPException(status_code=422, detail=f"unsupported task_type: {payload.task_type}")
+
+    def event_stream():
+        for kind, data in iter_daily_study(conn, force=payload.force):
+            yield f"event: {kind}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.get("/api/agent/tasks")

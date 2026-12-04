@@ -1,4 +1,5 @@
 import { Navigate, Route, Routes } from 'react-router-dom'
+import { ErrorBoundary } from './components/ErrorBoundary'
 import { Layout } from './components/Layout'
 import { ToastProvider } from './components/Toast'
 import { AppStoreProvider } from './store/AppStore'
@@ -42,7 +43,14 @@ export default function App() {
     <ToastProvider>
       <AppStoreProvider>
         <Routes>
-          <Route path="/admin" element={<AdminLayout />}>
+          <Route
+            path="/admin"
+            element={
+              <ErrorBoundary title="管理台加载遇到问题">
+                <AdminLayout />
+              </ErrorBoundary>
+            }
+          >
             <Route index element={<Navigate to="workbench" replace />} />
             <Route path="workbench" element={<WorkbenchPage />} />
             <Route
@@ -55,7 +63,14 @@ export default function App() {
             />
             <Route path="*" element={<Navigate to="workbench" replace />} />
           </Route>
-          <Route path="/*" element={<StudentShell />} />
+          <Route
+            path="/*"
+            element={
+              <ErrorBoundary title="页面加载遇到问题">
+                <StudentShell />
+              </ErrorBoundary>
+            }
+          />
         </Routes>
       </AppStoreProvider>
     </ToastProvider>

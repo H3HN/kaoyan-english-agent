@@ -14,7 +14,7 @@ import {
   Plus,
   Quote,
 } from 'lucide-react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { PageHero } from '../components/PageHero'
 import { ProgressBar } from '../components/ProgressBar'
 import { SectionHeader } from '../components/SectionHeader'
@@ -90,6 +90,8 @@ export default function SentencePage() {
   )
   const { addWord } = useAppStore()
   const toast = useToast()
+  const [searchParams] = useSearchParams()
+  const requestedSentenceId = searchParams.get('sentenceId') ?? ''
 
   useEffect(() => {
     let alive = true
@@ -98,7 +100,10 @@ export default function SentencePage() {
       .then((response) => {
         if (!alive) return
         setPassages(response.items)
-        setPassageId(response.items[0]?.id ?? '')
+        const derivedPassage = requestedSentenceId
+          ? response.items.find((item) => requestedSentenceId.startsWith(`${item.id}_`))
+          : undefined
+        setPassageId(derivedPassage?.id ?? response.items[0]?.id ?? '')
         setPassagesStatus('ready')
       })
       .catch(() => {
@@ -111,7 +116,7 @@ export default function SentencePage() {
     return () => {
       alive = false
     }
-  }, [])
+  }, [requestedSentenceId])
 
   useEffect(() => {
     if (!passageId) return
@@ -132,7 +137,10 @@ export default function SentencePage() {
             !best || item.word_count > best.word_count ? item : best,
           null,
         )
-        const first = longest ?? response.items[0]
+        const preferred = requestedSentenceId
+          ? response.items.find((item) => item.id === requestedSentenceId)
+          : undefined
+        const first = preferred ?? longest ?? response.items[0]
         if (first) setSentenceId(first.id)
       })
       .catch(() => {
@@ -141,7 +149,7 @@ export default function SentencePage() {
     return () => {
       alive = false
     }
-  }, [passageId])
+  }, [passageId, requestedSentenceId])
 
   useEffect(() => {
     if (!sentenceId) return

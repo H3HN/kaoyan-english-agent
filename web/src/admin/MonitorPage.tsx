@@ -5,6 +5,7 @@ import {
   BookMarked,
   Bot,
   Cpu,
+  ListChecks,
   Loader2,
   RefreshCw,
   Target,
@@ -22,6 +23,18 @@ const WORKFLOW_LABELS: Record<string, string> = {
   chat: 'AI 对话',
   sentence: '长难句拆解',
   options: '选项陷阱分析',
+}
+
+const TASK_STATUS_LABELS: Record<string, string> = {
+  succeeded: '成功',
+  degraded: '降级',
+  failed: '失败',
+}
+
+function taskStatusClass(status: string): string {
+  if (status === 'succeeded') return 'bg-[#E7F2ED] text-[#2F6F5E]'
+  if (status === 'degraded') return 'bg-[#FBF0DD] text-[#9A6B1F]'
+  return 'bg-[#FBEDEA] text-[#C05746]'
 }
 
 function countLabel(value: number): string {
@@ -60,6 +73,7 @@ export default function MonitorPage() {
   const practice = data?.practice
   const breakdowns = data?.breakdowns
   const wordbook = data?.wordbook
+  const tasks = data?.tasks
   const maxRuns = Math.max(1, ...(runs?.by_workflow.map((item) => item.count) ?? []))
 
   const cards = [
@@ -68,6 +82,14 @@ export default function MonitorPage() {
       value: countLabel(runs?.total ?? 0),
       hint: 'agent_runs 全部工作流',
       icon: Bot,
+    },
+    {
+      label: 'Agent 任务',
+      value: countLabel(tasks?.total ?? 0),
+      hint: `成功率 ${Math.round((tasks?.success_rate ?? 0) * 100)}% · 降级 ${countLabel(
+        tasks?.by_status.find((item) => item.status === 'degraded')?.count ?? 0,
+      )} 个`,
+      icon: ListChecks,
     },
     {
       label: '练习正确率',
@@ -123,7 +145,7 @@ export default function MonitorPage() {
         </div>
       ) : null}
 
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
         {cards.map(({ label, value, hint, icon: Icon }) => (
           <div
             key={label}
@@ -219,6 +241,56 @@ export default function MonitorPage() {
       </div>
 
       <section className="overflow-hidden rounded-xl border border-[#E5DFD3] bg-white shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EDE7DC] px-5 py-3">
+          <div className="flex items-center gap-2">
+            <ListChecks className="h-4 w-4 text-[#2F6F5E]" strokeWidth={1.8} />
+            <span className="text-xs font-semibold text-[#26312C]">最近 Agent 任务</span>
+          </div>
+          <span className="text-[10px] text-[#9A948A]">
+            平均 {tasks?.avg_duration_ms ?? 0} ms · LLM 润色占比{' '}
+            {Math.round((tasks?.llm_ratio ?? 0) * 100)}%
+          </span>
+        </div>
+        <div className="hidden grid-cols-[1.6fr_0.7fr_0.5fr_0.8fr_1.6fr] gap-3 border-b border-[#EDE7DC] bg-[#FCFBF8] px-5 py-2 text-[10px] font-medium text-[#9A948A] sm:grid">
+          <span>任务</span>
+          <span>状态</span>
+          <span>步数</span>
+          <span>生成</span>
+          <span>时间 / 降级原因</span>
+        </div>
+        {tasks?.recent.length ? (
+          tasks.recent.map((task) => (
+            <div
+              key={task.task_id}
+              className="flex flex-col gap-1.5 border-b border-[#EDE7DC] px-5 py-3 last:border-b-0 sm:grid sm:grid-cols-[1.6fr_0.7fr_0.5fr_0.8fr_1.6fr] sm:items-center sm:gap-3"
+            >
+              <span className="truncate font-mono text-[10px] text-[#3E4A43]">
+                {task.task_id}
+              </span>
+              <span
+                className={`w-fit rounded px-1.5 py-0.5 text-[10px] font-medium ${taskStatusClass(task.status)}`}
+              >
+                {TASK_STATUS_LABELS[task.status] ?? task.status}
+              </span>
+              <span className="text-[10px] tabular-nums text-[#6B6559]">
+                {task.step_count} 步
+              </span>
+              <span className="text-[10px] text-[#6B6559]">
+                {task.llm_used ? 'LLM 润色' : '确定性'}
+              </span>
+              <span className="truncate text-[10px] text-[#8C867B]">
+                {task.reason || task.created_at.replace('T', ' ')}
+              </span>
+            </div>
+          ))
+        ) : (
+          <p className="px-5 py-8 text-center text-[11px] text-[#B8B1A4]">
+            {loading ? '正在聚合 Agent 任务…' : '暂无 Agent 任务记录'}
+          </p>
+        )}
+      </section>
+
+      <section className="overflow-hidden rounded-xl border border-[#E5DFD3] bg-white shadow-sm">
         <div className="flex items-center gap-2 border-b border-[#EDE7DC] px-5 py-3">
           <Target className="h-4 w-4 text-[#2F6F5E]" strokeWidth={1.8} />
           <span className="text-xs font-semibold text-[#26312C]">分题型正确率</span>
@@ -268,7 +340,7 @@ export default function MonitorPage() {
       </section>
 
       <p className="text-[10px] text-[#9A948A]">
-        数据来源：agent_runs / practice_records / sentence_breakdowns / user_vocab_book
+        数据来源：agent_runs / agent_tasks / practice_records / sentence_breakdowns / user_vocab_book
       </p>
     </div>
   )

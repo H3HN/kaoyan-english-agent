@@ -193,7 +193,15 @@ class PlanSettingsTests(unittest.TestCase):
 
     def test_defaults_are_created_on_demand(self):
         settings = get_or_create_settings(self.conn)
-        self.assertEqual(settings, {"exam_date": "", "daily_minutes": 60, "target_score": 70})
+        self.assertEqual(
+            settings,
+            {
+                "exam_type": "",
+                "exam_date": "",
+                "daily_minutes": 60,
+                "target_score": 70,
+            },
+        )
         self.assertEqual(get_or_create_settings(self.conn), settings)
 
     def test_update_and_invalid_date(self):
@@ -204,6 +212,23 @@ class PlanSettingsTests(unittest.TestCase):
         self.assertEqual(updated["target_score"], 85)
         with self.assertRaises(ValueError):
             update_settings(self.conn, "2026/12/31")
+
+    def test_exam_type_roundtrip_and_validation(self):
+        updated = update_settings(self.conn, "", 90, 80, "英语二")
+        self.assertEqual(updated["exam_type"], "英语二")
+        self.assertEqual(updated["daily_minutes"], 90)
+        self.assertEqual(updated["target_score"], 80)
+        with self.assertRaises(ValueError):
+            update_settings(self.conn, "", 60, 70, "英语三")
+
+    def test_exam_type_migrates_on_legacy_table(self):
+        legacy = sqlite3.connect(":memory:")
+        self.addCleanup(legacy.close)
+        legacy.executescript(SCHEMA)
+        legacy.execute("ALTER TABLE plan_settings DROP COLUMN exam_type")
+        migrate_schema(legacy)
+        columns = {row[1] for row in legacy.execute("PRAGMA table_info(plan_settings)")}
+        self.assertIn("exam_type", columns)
 
 
 class PlanApiTests(unittest.TestCase):
@@ -249,6 +274,17 @@ class PlanApiTests(unittest.TestCase):
             json={"exam_date": "", "daily_minutes": 90, "target_score": 75},
         ).json()
         self.assertEqual(updated["daily_minutes"], 90)
+        self.assertEqual(updated["exam_type"], "")
+        typed = self.client.put(
+            "/api/plan/settings",
+            json={
+                "exam_type": "英语二",
+                "exam_date": "",
+                "daily_minutes": 90,
+                "target_score": 75,
+            },
+        ).json()
+        self.assertEqual(typed["exam_type"], "英语二")
         invalid = self.client.put(
             "/api/plan/settings",
             json={"exam_date": "2026/12/31", "daily_minutes": 90, "target_score": 75},

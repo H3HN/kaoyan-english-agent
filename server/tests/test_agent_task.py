@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import agent_task
 from db import SCHEMA, migrate_schema
+from plan import update_settings
 from question_bank import import_batch, transition
 
 
@@ -110,6 +111,35 @@ class AgentTaskRunnerTests(unittest.TestCase):
         self.assertGreaterEqual(len(task["result"]["citations"]), 1)
         self.assertIn("选定", task["steps"][1]["summary"])
 
+    def test_result_targets_shape(self):
+        task = self.run_task()
+        targets = task["result"]["targets"]
+        for key in (
+            "passage_id",
+            "passage_label",
+            "sentence_id",
+            "sentence_preview",
+            "question_id",
+            "question_number",
+            "question_type",
+            "words",
+        ):
+            self.assertIn(key, targets)
+        self.assertTrue(targets["passage_id"])
+        self.assertTrue(targets["sentence_id"])
+        self.assertTrue(targets["question_id"])
+        self.assertIsInstance(targets["question_number"], int)
+        self.assertIsInstance(targets["words"], list)
+        self.assertTrue(targets["words"])
+
+    def test_force_rotates_question(self):
+        first = self.run_task()
+        second = self.run_task()
+        self.assertNotEqual(
+            first["result"]["targets"]["question_id"],
+            second["result"]["targets"]["question_id"],
+        )
+
     def test_repeat_same_day_reuses_task(self):
         first = self.run_task()
         second = self.run_task(force=False)
@@ -186,13 +216,52 @@ class AgentTaskSelectTests(unittest.TestCase):
         self.conn = make_conn()
         self.addCleanup(self.conn.close)
 
-    def test_select_returns_longest_sentence_and_first_question(self):
+    def test_select_uses_question_source_sentence(self):
         with patch("agent_task.is_configured", return_value=False):
             report = agent_task._diagnose(self.conn)[0]
             material, _, _ = agent_task._select(self.conn, report)
-        self.assertIn("Reliable feedback", material["sentence"]["text"])
+        self.assertIn("Alpha beta gamma", material["sentence"]["text"])
         self.assertEqual(material["question"]["number"], 21)
         self.assertTrue(material["words"])
+
+    def test_select_prefers_untried_question(self):
+        first_id = self.conn.execute(
+            "SELECT id FROM exam_questions ORDER BY number LIMIT 1"
+        ).fetchone()[0]
+        self.conn.execute(
+            "INSERT INTO practice_records (question_id, question_type, user_answer,"
+            " correct_answer, is_correct, created_at)"
+            " VALUES (?, '细节题', 'B', 'A', 0, datetime('now'))",
+            (first_id,),
+        )
+        self.conn.commit()
+        report = agent_task._diagnose(self.conn)[0]
+        material, _, _ = agent_task._select(self.conn, report)
+        self.assertNotEqual(material["question"]["id"], first_id)
+
+    def test_select_respects_exam_type_preference(self):
+        self.conn.execute(
+            "INSERT INTO exam_passages (id, year, exam_type, text_number, text,"
+            " publication_status) VALUES ('p2', 2024, '英语二', 2, 'Second passage.', 'published')"
+        )
+        self.conn.execute(
+            "INSERT INTO exam_sentences (id, passage_id, year, exam_type, text_number,"
+            " paragraph, sentence_index, text, source_label) VALUES"
+            " ('s2', 'p2', 2024, '英语二', 2, 1, 1, 'Second passage sentence.', 'label2')"
+        )
+        self.conn.execute(
+            "INSERT INTO exam_questions (id, passage_id, year, exam_type, text_number,"
+            " number, question_type, content, options_json, correct_answer,"
+            " analysis_json, steps_json, source_sentence_id) VALUES"
+            " ('q2', 'p2', 2024, '英语二', 2, 26, '推理题', 'Second question?',"
+            " '{}', 'A', '{}', '[]', 's2')"
+        )
+        update_settings(self.conn, exam_type="英语二")
+        self.conn.commit()
+        report = agent_task._diagnose(self.conn)[0]
+        material, _, _ = agent_task._select(self.conn, report)
+        self.assertEqual(material["passage"]["exam_type"], "英语二")
+        self.assertEqual(material["sentence"]["id"], "s2")
 
     def test_select_words_prefers_due_words(self):
         self.conn.execute(

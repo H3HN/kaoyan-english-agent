@@ -107,6 +107,21 @@ export default function OptionsPage() {
       .then((response) => {
         if (!alive) return
         setAllQuestions(response.items)
+        const requestedQuestionId = searchParams.get('questionId') ?? ''
+        if (requestedQuestionId) {
+          const matchedQuestion = response.items.find(
+            (item) => item.id === requestedQuestionId,
+          )
+          if (matchedQuestion) {
+            setSelection({
+              year: matchedQuestion.year,
+              examType: matchedQuestion.examType,
+              textNumber: matchedQuestion.textNumber,
+            })
+            setActiveQuestionId(matchedQuestion.id)
+            return
+          }
+        }
         const paramYear = Number(searchParams.get('year') ?? 0)
         const paramText = Number(searchParams.get('text') ?? 0)
         const paramExam = searchParams.get('exam') ?? ''

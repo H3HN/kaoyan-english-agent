@@ -63,6 +63,28 @@ def seed_monitor(conn: sqlite3.Connection) -> None:
         " VALUES ('abandon', '放弃', ?)",
         (f"{yesterday.isoformat()}T00:00:00",),
     )
+    conn.executemany(
+        "INSERT INTO agent_tasks (id, task_type, status, input_json, steps_json,"
+        " result_json, llm_used, reason, created_at, finished_at)"
+        " VALUES (?, ?, ?, '{}', ?, '{}', ?, ?, ?, ?)",
+        [
+            (
+                "t1", "daily_study", "succeeded",
+                '[{"step":"diagnose","duration_ms":2},{"step":"persist","duration_ms":3}]',
+                0, "", f"{today.isoformat()}T09:00:00", f"{today.isoformat()}T09:00:01",
+            ),
+            (
+                "t2", "daily_study", "degraded",
+                '[{"step":"diagnose","duration_ms":1}]',
+                0, "取证失败", f"{today.isoformat()}T10:00:00", f"{today.isoformat()}T10:00:01",
+            ),
+            (
+                "t3", "daily_study", "failed",
+                "[]",
+                1, "落库失败", f"{yesterday.isoformat()}T10:00:00", f"{yesterday.isoformat()}T10:00:01",
+            ),
+        ],
+    )
     conn.commit()
 
 
@@ -126,6 +148,30 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(payload["wordbook"]["total"], 1)
         self.assertEqual(payload["wordbook"]["due"], 1)
 
+    def test_monitor_aggregates_agent_tasks(self):
+        payload = self.client.get("/api/admin/monitor", headers=HEADERS).json()
+        tasks = payload["tasks"]
+        self.assertEqual(tasks["total"], 3)
+        self.assertEqual(tasks["succeeded"], 1)
+        self.assertEqual(tasks["success_rate"], 0.33)
+        self.assertEqual(tasks["llm_used"], 1)
+        self.assertEqual(tasks["llm_ratio"], 0.33)
+        self.assertEqual(tasks["avg_duration_ms"], 2)
+        self.assertEqual(len(tasks["daily"]), 7)
+        self.assertEqual(tasks["daily"][-1]["count"], 2)
+        self.assertEqual(tasks["daily"][-2]["count"], 1)
+        self.assertEqual(len(tasks["recent"]), 3)
+        self.assertEqual(tasks["recent"][0]["task_id"], "t2")
+        self.assertEqual(tasks["recent"][0]["reason"], "取证失败")
+        self.assertEqual(tasks["recent"][0]["step_count"], 1)
+
+    def test_monitor_keeps_legacy_aggregates(self):
+        payload = self.client.get("/api/admin/monitor", headers=HEADERS).json()
+        for key in ("runs", "practice", "breakdowns", "wordbook"):
+            self.assertIn(key, payload)
+        self.assertEqual(payload["runs"]["total"], 3)
+        self.assertEqual(payload["practice"]["total"], 3)
+
     def test_monitor_empty_database_returns_zeroes(self):
         empty = make_conn()
         self.addCleanup(empty.close)
@@ -139,6 +185,94 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(payload["practice"]["accuracy"], 0)
         self.assertEqual(payload["breakdowns"]["llm_ratio"], 0)
         self.assertEqual(len(payload["practice"]["daily"]), 7)
+        self.assertEqual(payload["tasks"]["total"], 0)
+        self.assertEqual(payload["tasks"]["success_rate"], 0)
+        self.assertEqual(payload["tasks"]["avg_duration_ms"], 0)
+        self.assertEqual(payload["tasks"]["recent"], [])
+
+    # ------------------------------------------------------------------
+    # P2: agent_tasks aggregation edge cases added on top of the legacy
+    # `runs` / `practice` / `breakdowns` / `wordbook` payload.
+    # ------------------------------------------------------------------
+    def test_monitor_tasks_by_status_breakdown(self):
+        payload = self.client.get("/api/admin/monitor", headers=HEADERS).json()
+        tasks = payload["tasks"]
+        by_status = {item["status"]: item["count"] for item in tasks["by_status"]}
+        self.assertEqual(
+            by_status, {"succeeded": 1, "degraded": 1, "failed": 1}
+        )
+        # by_status must be a list of {status, count} dicts, not a raw mapping.
+        self.assertTrue(all(set(item) == {"status", "count"} for item in tasks["by_status"]))
+        # Adding tasks must not reshape the legacy aggregates.
+        for key in ("runs", "practice", "breakdowns", "wordbook"):
+            self.assertIn(key, payload)
+        self.assertEqual(payload["runs"]["total"], 3)
+        self.assertEqual(payload["wordbook"]["due"], 1)
+
+    def test_monitor_tasks_daily_is_contiguous_seven_days(self):
+        payload = self.client.get("/api/admin/monitor", headers=HEADERS).json()
+        daily = payload["tasks"]["daily"]
+        self.assertEqual(len(daily), 7)
+        expected_days = [
+            (date.today() - timedelta(days=offset)).isoformat()
+            for offset in range(6, -1, -1)
+        ]
+        self.assertEqual([item["date"] for item in daily], expected_days)
+        self.assertEqual(daily[-1]["count"], 2)
+        self.assertEqual(daily[-2]["count"], 1)
+        self.assertTrue(all(item["count"] == 0 for item in daily[:-2]))
+
+    def test_monitor_recent_limits_to_ten_and_orders_desc(self):
+        rows = [
+            (
+                f"u{index:02d}",
+                "daily_study",
+                "succeeded",
+                "[]",
+                0,
+                "",
+                f"{date.today().isoformat()}T11:{index:02d}:00",
+                f"{date.today().isoformat()}T11:{index:02d}:01",
+            )
+            for index in range(1, 13)
+        ]
+        self.conn.executemany(
+            "INSERT INTO agent_tasks (id, task_type, status, input_json, steps_json,"
+            " result_json, llm_used, reason, created_at, finished_at)"
+            " VALUES (?, ?, ?, '{}', ?, '{}', ?, ?, ?, ?)",
+            rows,
+        )
+        self.conn.commit()
+        payload = self.client.get("/api/admin/monitor", headers=HEADERS).json()
+        recent = payload["tasks"]["recent"]
+        self.assertEqual(payload["tasks"]["total"], 15)
+        self.assertEqual(len(recent), 10)
+        self.assertEqual(recent[0]["task_id"], "u12")
+        self.assertEqual(recent[-1]["task_id"], "u03")
+        self.assertNotIn("u02", [item["task_id"] for item in recent])
+        created = [item["created_at"] for item in recent]
+        self.assertEqual(created, sorted(created, reverse=True))
+
+    def test_monitor_recent_tolerates_corrupt_steps_json(self):
+        self.conn.execute(
+            "INSERT INTO agent_tasks (id, task_type, status, input_json, steps_json,"
+            " result_json, llm_used, reason, created_at, finished_at)"
+            " VALUES ('bad', 'daily_study', 'succeeded', '{}', 'not-json', '{}',"
+            " 0, '', ?, ?)",
+            (
+                f"{date.today().isoformat()}T12:00:00",
+                f"{date.today().isoformat()}T12:00:01",
+            ),
+        )
+        self.conn.commit()
+        response = self.client.get("/api/admin/monitor", headers=HEADERS)
+        self.assertEqual(response.status_code, 200)
+        tasks = response.json()["tasks"]
+        self.assertEqual(tasks["total"], 4)
+        self.assertEqual(tasks["recent"][0]["task_id"], "bad")
+        self.assertEqual(tasks["recent"][0]["step_count"], 0)
+        # Corrupt rows are skipped instead of poisoning the duration average.
+        self.assertEqual(tasks["avg_duration_ms"], 2)
 
 
 if __name__ == "__main__":

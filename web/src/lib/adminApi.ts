@@ -161,6 +161,16 @@ export interface MonitorTypeStat {
   accuracy: number
 }
 
+export interface MonitorTask {
+  task_id: string
+  task_type: string
+  status: string
+  reason: string
+  llm_used: boolean
+  created_at: string
+  step_count: number
+}
+
 export interface MonitorResponse {
   days: number
   runs: {
@@ -177,6 +187,17 @@ export interface MonitorResponse {
   }
   breakdowns: { total: number; llm_used: number; llm_ratio: number }
   wordbook: { total: number; due: number }
+  tasks: {
+    total: number
+    succeeded: number
+    success_rate: number
+    llm_used: number
+    llm_ratio: number
+    avg_duration_ms: number
+    by_status: { status: string; count: number }[]
+    daily: MonitorCount[]
+    recent: MonitorTask[]
+  }
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {

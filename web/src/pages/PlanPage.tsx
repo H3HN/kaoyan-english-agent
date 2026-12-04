@@ -94,6 +94,7 @@ export default function PlanPage() {
     try {
       setSettings(
         await api.updatePlanSettings({
+          exam_type: settings.exam_type,
           exam_date: settings.exam_date,
           daily_minutes: settings.daily_minutes,
           target_score: settings.target_score,
@@ -202,7 +203,25 @@ export default function PlanPage() {
           onSubmit={saveSettings}
           className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6"
         >
-          <div className="grid gap-4 sm:grid-cols-3">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <label className="block">
+              <span className="text-[11px] font-medium text-slate-500">
+                报考科目
+              </span>
+              <select
+                value={settings?.exam_type ?? ''}
+                onChange={(event) =>
+                  setSettings((prev) =>
+                    prev ? { ...prev, exam_type: event.target.value } : prev,
+                  )
+                }
+                className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 outline-none focus:border-slate-400"
+              >
+                <option value="">不限</option>
+                <option value="英语一">英语一</option>
+                <option value="英语二">英语二</option>
+              </select>
+            </label>
             <label className="block">
               <span className="text-[11px] font-medium text-slate-500">
                 考试日期

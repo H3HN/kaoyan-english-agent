@@ -1,4 +1,5 @@
 """Beta B3: Agent 任务与对比接口的 HTTP 契约测试。"""
+import json
 import sqlite3
 import unittest
 from unittest.mock import patch
@@ -138,6 +139,150 @@ class AgentApiTests(unittest.TestCase):
 
     def test_retired_runs_contract_still_410(self):
         self.assertEqual(self.client.get("/api/agent/runs").status_code, 410)
+
+    # ------------------------------------------------------------------
+    # P2: POST /api/agent/tasks/stream (SSE) contract
+    # The sync endpoint above must keep working; these tests only assert the
+    # additive streaming surface.
+    # ------------------------------------------------------------------
+    @staticmethod
+    def parse_stream(response):
+        """Parse `event: X\\ndata: {json}\\n\\n` frames into (event, payload)."""
+        events = []
+        for block in response.text.split("\n\n"):
+            lines = [line for line in block.splitlines() if line.strip()]
+            if not lines:
+                continue
+            event_line = next(line for line in lines if line.startswith("event:"))
+            data_line = next(line for line in lines if line.startswith("data:"))
+            events.append(
+                (
+                    event_line[len("event:"):].strip(),
+                    json.loads(data_line[len("data:"):].strip()),
+                )
+            )
+        return events
+
+    def post_stream(self, force=True, extra_patches=None):
+        patches = [patch("agent_task.is_configured", return_value=False)]
+        patches.extend(extra_patches or [])
+        for patcher in patches:
+            patcher.start()
+        try:
+            response = self.client.post(
+                "/api/agent/tasks/stream",
+                json={"task_type": "daily_study", "force": force},
+            )
+            events = self.parse_stream(response)
+        finally:
+            for patcher in reversed(patches):
+                patcher.stop()
+        return response, events
+
+    def test_stream_returns_event_stream_media_type(self):
+        response, _ = self.post_stream()
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(
+            response.headers["content-type"].startswith("text/event-stream"),
+            response.headers.get("content-type"),
+        )
+        self.assertEqual(response.headers.get("cache-control"), "no-cache")
+
+    def test_stream_emits_one_step_per_completed_step_then_done(self):
+        _, events = self.post_stream()
+        self.assertEqual([kind for kind, _ in events], ["step"] * 5 + ["done"])
+        self.assertEqual(
+            [payload["step"] for kind, payload in events if kind == "step"],
+            ["diagnose", "select", "evidence", "compose", "persist"],
+        )
+        for kind, payload in events:
+            if kind == "step":
+                self.assertIn(payload["status"], {"ok", "failed", "skipped"})
+                self.assertTrue(payload["tool"])
+                self.assertGreaterEqual(payload["duration_ms"], 0)
+
+    def test_stream_done_payload_is_complete_task(self):
+        _, events = self.post_stream()
+        kind, task = events[-1]
+        self.assertEqual(kind, "done")
+        for key in (
+            "task_id",
+            "task_type",
+            "status",
+            "input",
+            "steps",
+            "result",
+            "llm_used",
+            "reason",
+            "created_at",
+            "finished_at",
+            "reused",
+        ):
+            self.assertIn(key, task)
+        self.assertEqual(task["task_type"], "daily_study")
+        self.assertEqual(task["status"], "succeeded")
+        self.assertFalse(task["reused"])
+        self.assertEqual(
+            [step["step"] for step in task["steps"]],
+            ["diagnose", "select", "evidence", "compose", "persist"],
+        )
+        # The done payload must carry the same steps streamed before it.
+        streamed = [payload for kind, payload in events if kind == "step"]
+        self.assertEqual(
+            [step["step"] for step in streamed],
+            [step["step"] for step in task["steps"]],
+        )
+        self.assertTrue(task["result"]["targets"]["question_id"])
+        self.assertTrue(task["result"]["citations"])
+
+    def test_stream_reuses_existing_task_without_step_events(self):
+        created = self.create_task().json()
+        self.assertFalse(created["reused"])
+        _, events = self.post_stream(force=False)
+        self.assertEqual([kind for kind, _ in events], ["done"])
+        self.assertTrue(events[0][1]["reused"])
+        self.assertEqual(events[0][1]["task_id"], created["task_id"])
+
+    def test_stream_force_creates_distinct_tasks(self):
+        _, first_events = self.post_stream(force=True)
+        _, second_events = self.post_stream(force=True)
+        first_task = first_events[-1][1]
+        second_task = second_events[-1][1]
+        self.assertFalse(first_task["reused"])
+        self.assertFalse(second_task["reused"])
+        self.assertNotEqual(first_task["task_id"], second_task["task_id"])
+        self.assertNotEqual(
+            first_task["result"]["targets"]["question_id"],
+            second_task["result"]["targets"]["question_id"],
+        )
+
+    def test_stream_degrades_when_diagnose_fails(self):
+        response, events = self.post_stream(
+            extra_patches=[patch("agent_task.get_report", side_effect=RuntimeError("db down"))]
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([kind for kind, _ in events], ["step"] * 5 + ["done"])
+        self.assertEqual(
+            [(payload["step"], payload["status"]) for kind, payload in events if kind == "step"],
+            [
+                ("diagnose", "failed"),
+                ("select", "skipped"),
+                ("evidence", "skipped"),
+                ("compose", "skipped"),
+                ("persist", "ok"),
+            ],
+        )
+        task = events[-1][1]
+        self.assertEqual(task["status"], "degraded")
+        self.assertIn("db down", task["reason"])
+        self.assertEqual(task["result"]["sections"], [])
+
+    def test_stream_unsupported_task_type_returns_422(self):
+        response = self.client.post(
+            "/api/agent/tasks/stream",
+            json={"task_type": "unknown", "force": True},
+        )
+        self.assertEqual(response.status_code, 422)
 
 
 if __name__ == "__main__":

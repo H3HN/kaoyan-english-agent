@@ -4,7 +4,7 @@ import { Tag } from './Tag'
 
 export function ToolTrace({
   tools,
-  title = 'Agent 工具链',
+  title = '取证过程',
   className = '',
 }: {
   tools: ToolCall[]

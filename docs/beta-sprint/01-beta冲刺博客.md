@@ -9,7 +9,7 @@
 | 团队成员-学号 | 黄俊翔 102402125、王泽炜 102302113、陈韦融 102402121、黄炜杰 102402126、金若曦 102402127、越长智 102402143、洪豊幀 102402124、王世豪 102402134（学号需按班级名单二次核对）、谭段昊 102402133、邱福铭 102402132、王伟浩 102402135、陈封 102402119、邓杰 102402122 |
 
 - 仓库链接：<https://github.com/H3HN/kaoyan-english-agent>
-- 当前版本：`v1.0.0-beta`
+- 当前版本：`v1.1.0-beta`
 - 冲刺周期：2026-12-04 起至发布会当日
 - 编写说明：文中测试数字为 2026-12-04 本机实测；截图与录屏位置均为占位，发布前由团队实拍回填。
 
@@ -26,7 +26,7 @@ Alpha 交付时，仓库最新提交停在 `3d0b1de`（2026-11-10），alpha 结
 | P1 | Agent 只有意图路由，没有完整领域任务 | 对话能回答单点问题，无法一次完成「诊断→选题→取证→结论」 | 新增 `server/agent_task.py`，固定 5 步任务执行器 |
 | P2 | Agent 执行过程不可观测 | `agent_runs` 表 0 行，`/api/agent/runs` 固定 410，后台只能看聚合 | 新增 `agent_tasks` 表、3 个查询接口与任务回放页 |
 | P3 | 领域定制前后没有差异证据 | 只能口头说明做过领域提示词 | 新增 `server/agent_compare.py`，四项指标由代码统计 |
-| P4 | 关键模块缺任务级测试 | 原有 152 项集中在接口与数据层 | 新增 3 个测试文件、42 个用例，全量 194 项 |
+| P4 | 关键模块缺任务级测试 | 原有 152 项集中在接口与数据层 | 新增 3 个测试文件；全量 213 项（累计新增 61 个用例） |
 | P5 | 无版本发布、无部署 | 0 tag、0 release，无静态托管 | 补静态托管代码、`start-local.bat`、部署说明与 `v1.0.0-beta` 发布 |
 | P6 | 演示素材与体验脚本缺失 | 无固定体验路径、无截图清单 | 产出 PPT、演讲稿、3 分钟现场体验脚本 |
 
@@ -153,13 +153,22 @@ persist    persist_task                             ok  1ms  任务已落库，�
 | 编号 | 文件 | 页面与动作 |
 | --- | --- | --- |
 | 图 1 | `assets/beta-01-dashboard.png` | 首页工作台全貌 |
-| 图 2 | `assets/beta-02-agent-entry.png` | `/agent` 顶部「跑一次学习任务」入口 |
-| 图 3 | `assets/beta-03-agent-timeline.png` | 五步步骤时间线（状态、工具、耗时、摘要） |
+| 图 2 | `assets/beta-02-agent-entry.png` | `/agent` 顶部「生成今日学习任务」按钮与双 Tab |
+| 图 3 | `assets/beta-03-agent-timeline.png` | SSE 五步时间线 + 三张行动卡 |
 | 图 4 | `assets/beta-04-agent-citations.png` | 引用列表点击展开的真题原文 |
 | 图 5 | `assets/beta-05-options-trap.png` | 阅读真题选错后的陷阱类型与定位句 |
-| 图 6 | `assets/beta-06-compare.png` | 领域定制前后四项指标对比 |
-| 图 7 | `assets/beta-07-admin-monitor.png` | 后台监控页任务与运行状态 |
+| 图 6 | `assets/beta-06-compare.png` | 「领域增强对比」Tab 双栏 + 四项指标 |
+| 图 7 | `assets/beta-07-admin-monitor.png` | 后台「Agent 任务」卡片与最近任务列表 |
 | 录屏 | `assets/beta-demo-1min.mp4` | 1 分钟完整演示：首页 → 跑任务 → 时间线 → 展开引用 |
+
+### 2.6 P1/P2 产品化精修（v1.1.0-beta）
+
+- **学情驱动智能选题与换题**：`_select()` 读取 `plan_settings.exam_type`，按「未做过且命中薄弱题型 → 未做过 → 已做过」三级排序；`force=true` 时读取最近 3 条 `agent_tasks` 的 `targets.question_id` 并避开。本机实测连续两次生成分别命中第 34 题与第 39 题，不再固定同一题。
+- **跨页面一键直达**：`result.targets` 提供 `passage_id / sentence_id / question_id`；任务台三张行动卡分别跳转 `/wordbook?mode=review`、`/sentence?sentenceId=...`、`/options?questionId=...`。
+- **SSE 分步流式**：`iter_daily_study()` 逐步产出事件，`POST /api/agent/tasks/stream` 按 `event: step`（5 次）→ `event: done`（完整任务）推送；前端时间线逐步亮灯，异常自动回退同步接口。本机实测一条任务产生 6 个事件（5 step + 1 done）。
+- **领域增强对比 Tab**：`/agent` 第二 Tab 支持 sentence / option 两类材料，左右双栏展示通用 vs 领域输出，四项指标（`term_hits`、`structure_score`、`citation_count`、`json_valid`）以进度条与差值呈现；无 Key 时返回 `skipped` 并说明原因。
+- **首页与侧栏产品化**：备考目标卡支持英语一/英语二、考试日期、每日时长、目标分；首页/侧栏移除 SQLite/FastAPI 术语；`ErrorBoundary` 包裹学生端与管理端路由；`request()` 默认 30s、对话与对比 60s 超时并转中文提示；任务台与首页加载态改为 `animate-pulse` 骨架。
+- **后台监控接入 `agent_tasks`**：`GET /api/admin/monitor` 新增 `tasks` 字段（`total`、`by_status`、`llm_used`、`avg_duration_ms`、`daily`、`recent` 最近 10 条），监控页新增「Agent 任务」卡片与「最近 Agent 任务」列表。本机实测：任务总数 9、状态全部 succeeded、平均耗时 6ms。
 
 ---
 
@@ -170,8 +179,8 @@ persist    persist_task                             ok  1ms  任务已落库，�
 | 指标 | Alpha 基线 | Beta 当前 |
 | --- | --- | --- |
 | 测试文件 | 16 | **19** |
-| 用例总数 | 152 passed / 49 subtests | **194 passed / 49 subtests** |
-| 执行耗时 | 4.52s | **3.41s** |
+| 用例总数 | 152 passed / 49 subtests | **213 passed / 49 subtests** |
+| 执行耗时 | 4.52s | **3.78s** |
 | 新增 Agent 用例 | 0 | **42** |
 
 复跑命令与真实输出：
@@ -179,7 +188,7 @@ persist    persist_task                             ok  1ms  任务已落库，�
 ```bash
 cd server
 python -m pytest tests -q
-# 194 passed, 2 warnings, 49 subtests passed in 3.41s
+# 213 passed, 2 warnings, 49 subtests passed in 3.78s
 ```
 
 前端生产构建：`cd web && npm run build` 通过（`tsc -b` 无类型错误，Vite 转换 1971 个模块；产物 `dist/index.html` 1.02 kB、CSS 54.77 kB、JS 480.25 kB）。
@@ -198,6 +207,10 @@ python -m pytest tests -q
 | 无 Key 必须 `skipped` 且三组指标为 `null` | `test_agent_compare.py:107` |
 | 三个任务接口 200/404/422 契约、`X-Request-ID` 存在 | `test_agent_api.py:81` |
 | `/api/agent/runs` 仍返回 410 | `test_agent_api.py:139` |
+| `result.targets` 8 个字段完整（passage / sentence / question / words） | `test_agent_task.py:114` |
+| `force=true` 连续两次生成不同题目 | `test_agent_task.py:135` |
+| SSE 必须 5 个 `step` + 1 个 `done`，步名固定 | `test_agent_api.py:191` |
+| 监控 `tasks.by_status` 精确计数且旧字段保留 | `test_admin_monitor.py:197` |
 
 > pytest 截图位置：`assets/beta-08-pytest.png`（终端执行 `cd server && python -m pytest tests -q` 后截图）。
 
@@ -212,8 +225,10 @@ python -m pytest tests -q
 | 12-04 | Beta 启动与基线核查 | 确认 152 项测试、0 tag；锁定 P1–P6 六个问题 |
 | 12-04 | B1 Agent 任务执行器 | `agent_task.py` 五步链路、`agent_tasks` 建表、3 个接口；真实库副本 5 步成功 |
 | 12-04 | B2 领域定制对比 | `agent_compare.py` 四项指标、两组提示词；无 Key 正确 skipped |
-| 12-04 | B3 测试与前端 | 新增 42 例，全量 194 项通过；`/agent` 页面构建通过 |
-| 12-04 | B4 静态托管与发布 | 单进程托管、`start-local.bat`、部署说明、tag 与 Release |
+| 12-04 | B3 测试与前端 | 新增 42 例，全量 194 项；`/agent` 页面构建通过（P1/P2 后 213 项） |
+| 12-04 | B4 静态托管与发布 | 单进程托管、`start-local.bat`、部署说明、`v1.0.0-beta` tag 与 Release |
+| 12-04 | P1 产品化精修 | `exam_type` 画像、真学情选题与换题、`targets` 直达、首页/侧栏去工程味；全量 202 项 |
+| 12-04 | P2 流式与容错 | SSE 流式任务、领域增强对比 Tab、监控接入 `agent_tasks`、`ErrorBoundary`；全量 213 项 |
 | 待定 | 发布会 | PPT、演讲稿、现场体验与答辩 |
 
 ### 4.2 PR 记录（实测后回填）
@@ -290,7 +305,7 @@ python -m pytest tests -q
 ## 六、仓库与使用方式
 
 - 仓库：<https://github.com/H3HN/kaoyan-english-agent>
-- 版本：`v1.0.0-beta`
+- 版本：`v1.1.0-beta`（含 P1/P2 产品化精修）
 - 启动：`start-local.bat`（单进程 8000，自动打印本机与局域网地址）
 - API 文档：<http://127.0.0.1:8000/docs>
 - 部署说明：`docs/beta-sprint/02-部署与上线.md`

@@ -179,8 +179,8 @@ function AssistantBubble({ message }: { message: ChatMessage }) {
           <div className="mt-3 rounded-lg border border-slate-200 bg-white px-3 py-2.5">
             <div className="flex items-center gap-1.5">
               <Wrench className="h-2.5 w-2.5 text-slate-400" />
-              <span className="text-[9px] font-semibold uppercase tracking-[0.14em] text-slate-400">
-                Tool trace
+              <span className="text-[9px] font-semibold tracking-[0.14em] text-slate-400">
+                取证过程
               </span>
             </div>
             {message.tools?.length ? (
@@ -301,7 +301,7 @@ export default function ChatPage() {
           id: `a-${counter.current}`,
           role: 'assistant',
           intro:
-            '后端未连接，暂时无法调用词库与真题工具。请确认 FastAPI（8000 端口）运行后重试。',
+            '服务暂时不可用，请稍后重试。',
           source: 'local',
         },
       ])
@@ -336,7 +336,7 @@ export default function ChatPage() {
                 研英 Agent
               </h1>
               <Tag tone={connected ? 'emerald' : 'amber'} dot>
-                {connected ? '后端已连接' : '本地示例'}
+                {connected ? '服务已连接' : '本地模式'}
               </Tag>
             </div>
           </div>
@@ -461,8 +461,8 @@ export default function ChatPage() {
 
               <p className="mt-3 text-center text-[10px] text-slate-400">
                 {connected
-                  ? '后端已连接 · 证据类问题由工具直接回答，不经过模型改写'
-                  : '后端未连接 · 启动 FastAPI 后自动恢复'}
+                  ? '服务已连接 · 证据类问题由工具直接回答，不经过模型改写'
+                  : '服务连接中，请稍后重试'}
               </p>
             </div>
           ) : null}

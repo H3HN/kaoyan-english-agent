@@ -77,3 +77,5 @@ core_code.txt
 # Release packages and staging
 release/
 release_tmp/
+# Legacy local agent package (contains .env)
+kaoyan_agent/

@@ -3,6 +3,7 @@ import os
 import re
 import secrets
 import sqlite3
+import sys
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -17,6 +18,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from db import connect, init_db
 import auth
+import rate_limit
 from agent_compare import compare as compare_agent_modes
 from agent_task import (
     SUPPORTED_TASK_TYPES,
@@ -82,9 +84,34 @@ BASE_DIR = Path(__file__).resolve().parent
 WEB_DIST = BASE_DIR.parent / "web" / "dist"
 
 
+def _security_warnings() -> None:
+    if os.getenv("ADMIN_TOKEN", "dev-admin").strip() == "dev-admin":
+        print(
+            "[SECURITY] ADMIN_TOKEN 仍为默认值 dev-admin；公网部署前必须修改 server/.env。",
+            file=sys.stderr,
+        )
+    if os.getenv("DEFAULT_USER_PASSWORD", "demo123456") == "demo123456":
+        print(
+            "[SECURITY] 默认演示账号密码仍为 demo123456；公网部署前请修改。",
+            file=sys.stderr,
+        )
+    print(
+        "[SECURITY] 当前会话使用随机 Token + 数据库存储，无需签名密钥；"
+        "如改用 JWT 再配置 SESSION_SECRET。",
+        file=sys.stderr,
+    )
+    if COOKIE_SECURE is False:
+        print(
+            "[SECURITY] Cookie Secure 未启用：纯 http://IP:8000 可用；"
+            "HTTPS 域名部署请设 COOKIE_SECURE=1。",
+            file=sys.stderr,
+        )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    _security_warnings()
     yield
 
 
@@ -96,9 +123,22 @@ app = FastAPI(
 )
 
 
+def _rate_limit_value() -> int:
+    raw = os.getenv("LLM_RATE_LIMIT_PER_MIN", "30").strip()
+    try:
+        return int(raw)
+    except ValueError:
+        return 30
+
+
+LIMITER = rate_limit.SlidingWindowLimiter(_rate_limit_value())
+
+
 def _cors_origins() -> list[str]:
     raw = os.getenv(
-        "CORS_ORIGINS", "http://127.0.0.1:5173,http://localhost:5173"
+        "CORS_ORIGINS",
+        "http://127.0.0.1:8000,http://localhost:8000,"
+        "http://127.0.0.1:5173,http://localhost:5173",
     ).strip()
     return [item.strip() for item in raw.split(",") if item.strip()]
 
@@ -194,6 +234,17 @@ def require_user(
 USER = Annotated[dict[str, Any], Depends(require_user)]
 
 
+def require_llm_quota_user(user: USER) -> None:
+    if not LIMITER.allow(f"user:{user['id']}"):
+        raise HTTPException(status_code=429, detail="请求过于频繁，请稍后再试")
+
+
+def require_llm_quota_ip(request: Request) -> None:
+    host = request.client.host if request.client else "unknown"
+    if not LIMITER.allow(f"ip:{host}"):
+        raise HTTPException(status_code=429, detail="请求过于频繁，请稍后再试")
+
+
 @app.post("/api/auth/register")
 def auth_register(payload: AuthRequest, response: Response, conn: DB):
     if not ALLOW_REGISTRATION:
@@ -243,6 +294,7 @@ def _team_cli_only():
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     context_id: str = Field(default="", max_length=80)
+    history: list[dict[str, str]] = Field(default_factory=list)
 
 
 class SentenceRequest(BaseModel):
@@ -453,7 +505,10 @@ def passage_sentences(passage_id: str, conn: DB):
     }
 
 
-@app.get("/api/sentences/{sentence_id}/breakdown")
+@app.get(
+    "/api/sentences/{sentence_id}/breakdown",
+    dependencies=[Depends(require_llm_quota_ip)],
+)
 def sentence_breakdown(sentence_id: str, conn: DB):
     row = conn.execute(
         "SELECT s.* FROM exam_sentences s JOIN exam_passages p ON p.id=s.passage_id WHERE s.id = ? AND p.publication_status='published'", (sentence_id,)
@@ -591,9 +646,11 @@ def options_workflow(payload: OptionsRequest, conn: DB, user: USER):
     return result
 
 
-@app.post("/api/workflow/chat")
+@app.post("/api/workflow/chat", dependencies=[Depends(require_llm_quota_user)])
 def chat_workflow(payload: ChatRequest, conn: DB, user: USER):
-    return run_chat_workflow(conn, user["id"], payload.message, payload.context_id)
+    return run_chat_workflow(
+        conn, user["id"], payload.message, payload.context_id, payload.history
+    )
 
 
 @app.get("/api/wordbook")
@@ -861,7 +918,7 @@ def tool_search_exams(
     return {"items": citations, "tool_trace": trace}
 
 
-@app.post("/api/agent/compare")
+@app.post("/api/agent/compare", dependencies=[Depends(require_llm_quota_user)])
 def agent_compare(payload: AgentCompareRequest, conn: DB, user: USER):
     try:
         return compare_agent_modes(conn, payload.kind, payload.id)
@@ -869,14 +926,17 @@ def agent_compare(payload: AgentCompareRequest, conn: DB, user: USER):
         raise HTTPException(status_code=404, detail=str(exc))
 
 
-@app.post("/api/agent/tasks")
+@app.post("/api/agent/tasks", dependencies=[Depends(require_llm_quota_user)])
 def agent_task_create(payload: AgentTaskRequest, conn: DB, user: USER):
     if payload.task_type not in SUPPORTED_TASK_TYPES:
         raise HTTPException(status_code=422, detail=f"unsupported task_type: {payload.task_type}")
     return run_daily_study(conn, user["id"], force=payload.force)
 
 
-@app.post("/api/agent/tasks/stream")
+@app.post(
+    "/api/agent/tasks/stream",
+    dependencies=[Depends(require_llm_quota_user)],
+)
 def agent_task_stream(payload: AgentTaskRequest, conn: DB, user: USER):
     if payload.task_type not in SUPPORTED_TASK_TYPES:
         raise HTTPException(status_code=422, detail=f"unsupported task_type: {payload.task_type}")

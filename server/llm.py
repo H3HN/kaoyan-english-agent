@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import re
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -11,10 +12,64 @@ BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env")
 
 API_KEY = os.getenv("LLM_API_KEY", "").strip()
-BASE_URL = os.getenv("LLM_BASE_URL", "https://api.deepseek.com/v1").strip()
+
+
+def _normalize_base_url(raw: str) -> str:
+    """Accept both ``https://api.deepseek.com`` and ``.../v1``."""
+    url = (raw or "").strip().rstrip("/")
+    if not url:
+        return "https://api.deepseek.com/v1"
+    if "api.deepseek.com" in url and not url.endswith("/v1"):
+        return url + "/v1"
+    return url
+
+
+BASE_URL = _normalize_base_url(os.getenv("LLM_BASE_URL", "https://api.deepseek.com/v1"))
 MODEL = os.getenv("LLM_MODEL", "deepseek-chat").strip()
 
 logger = logging.getLogger("yanyu.llm")
+
+_LAST_ERROR: dict[str, Any] = {}
+
+
+def _redact(text: str) -> str:
+    if API_KEY and API_KEY in text:
+        text = text.replace(API_KEY, "***")
+    return text[:300]
+
+
+def _classify_error(exc: Exception) -> tuple[str, str]:
+    status = getattr(exc, "status_code", None)
+    raw = str(exc)
+    lowered = raw.lower()
+    if status == 401:
+        return "auth_failed", "API Key 无效或未授权"
+    if status == 402:
+        return "insufficient_balance", "模型账户余额不足"
+    if status == 404:
+        return "not_found", "接口地址不存在，请检查 Base URL 是否包含 /v1"
+    if status == 429:
+        return "rate_limited", "模型请求过于频繁"
+    if "timeout" in lowered or "timed out" in lowered:
+        return "timeout", "模型响应超时"
+    if "connection" in lowered or "connect" in lowered:
+        return "connection_failed", "无法连接模型服务"
+    return "request_failed", raw[:240]
+
+
+def _record_error(code: str, message: str) -> None:
+    _LAST_ERROR.clear()
+    _LAST_ERROR.update(
+        {
+            "code": code,
+            "message": _redact(message),
+            "at": datetime.now().isoformat(timespec="seconds"),
+        }
+    )
+
+
+def last_error() -> dict[str, Any] | None:
+    return dict(_LAST_ERROR) if _LAST_ERROR else None
 
 SYSTEM_PROMPT = """你是“研语智学（YanYu Agent）”，一名深耕考研英语（一/二）命题规律的首席教研智能体。
 你只能基于系统提供的工具结果与真题出处作答，不得编造大纲属性、考频或真题出处。
@@ -31,6 +86,7 @@ def status() -> dict[str, Any]:
         "llm_configured": is_configured(),
         "llm_model": MODEL if is_configured() else None,
         "llm_base_url": BASE_URL if is_configured() else None,
+        "llm_last_error": last_error(),
     }
 
 
@@ -125,7 +181,77 @@ def complete_json(
             response = client.chat.completions.create(**kwargs)
         return response.choices[0].message.content or ""
     except Exception as exc:  # noqa: BLE001 - compare degrades without a model
-        logger.warning("LLM compare completion failed: %s", exc)
+        code, reason = _classify_error(exc)
+        _record_error(code, reason)
+        logger.warning("LLM compare completion failed [%s]: %s", code, _redact(reason))
+        return None
+
+
+def chat_with_grounding(
+    message: str,
+    history: list[dict[str, str]] | None = None,
+    context_pack: dict[str, Any] | None = None,
+) -> str | None:
+    """Natural teaching answer grounded in tool results.
+
+    Unlike :func:`polish_chat`, this does not force JSON output, so a single
+    missing quote cannot discard a whole answer. Tool traces and citations are
+    still produced by the caller; the model only turns them into prose.
+    """
+    if not is_configured():
+        return None
+
+    messages: list[dict[str, str]] = [
+        {
+            "role": "system",
+            "content": (
+                "你是研语智学，一名考研英语（一/二）辅导老师。"
+                "请用自然、具体、可执行的中文回答学生问题；可以分段落或小标题，"
+                "但不要输出 JSON、不要输出 Markdown 代码围栏。"
+                "只能使用下面工具上下文中的词条、真题出处与学习记录，"
+                "没有依据时直接说明“当前题库没有完全匹配项”，不要编造出处。"
+            ),
+        }
+    ]
+    for item in (history or [])[-6:]:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role", "")).strip()
+        content = str(item.get("content", "")).strip()
+        if role in ("user", "assistant") and content:
+            messages.append({"role": role, "content": content[:2000]})
+
+    context_text = json.dumps(context_pack or {}, ensure_ascii=False)[:6000]
+    messages.append(
+        {
+            "role": "user",
+            "content": (
+                f"工具检索上下文：\n{context_text}\n\n"
+                f"学生问题：{message}\n\n"
+                "请直接回答；如果用到真题，保留上下文中的出处标记。"
+            ),
+        }
+    )
+
+    try:
+        from openai import OpenAI
+
+        client = OpenAI(api_key=API_KEY, base_url=BASE_URL, timeout=90.0, max_retries=1)
+        response = client.chat.completions.create(
+            model=MODEL,
+            messages=messages,
+            temperature=0.35,
+            max_tokens=1200,
+        )
+        content = (response.choices[0].message.content or "").strip()
+        content = re.sub(r"^```(?:markdown|text)?\s*", "", content)
+        content = re.sub(r"\s*```$", "", content)
+        _LAST_ERROR.clear()
+        return content or None
+    except Exception as exc:  # noqa: BLE001 - caller falls back to rules
+        code, reason = _classify_error(exc)
+        _record_error(code, reason)
+        logger.warning("LLM grounded chat failed [%s]: %s", code, _redact(reason))
         return None
 
 
@@ -200,7 +326,9 @@ def polish_chat(
         content = response.choices[0].message.content or ""
         return _sanitize(_extract_json(content))
     except Exception as exc:  # noqa: BLE001 - fall back to deterministic answer
-        logger.warning("LLM polish failed: %s", exc)
+        code, reason = _classify_error(exc)
+        _record_error(code, reason)
+        logger.warning("LLM polish failed [%s]: %s", code, _redact(reason))
         return None
 
 VALID_TRAPS = {

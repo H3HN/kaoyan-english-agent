@@ -37,6 +37,7 @@ interface ChatMessage {
   citations?: Citation[]
   source?: 'server' | 'local'
   llmUsed?: boolean
+  fallbackReason?: string
 }
 
 const initialMessages: ChatMessage[] = [
@@ -108,12 +109,10 @@ const starterPrompts = [
 function AssistantBubble({ message }: { message: ChatMessage }) {
   const provenance =
     message.source === 'local'
-      ? { tone: 'amber' as const, label: '本地兜底' }
+      ? { tone: 'amber' as const, label: '连接失败兜底' }
       : message.llmUsed
-        ? { tone: 'violet' as const, label: 'DeepSeek 生成' }
-        : message.tools?.length
-          ? { tone: 'emerald' as const, label: '工具直答' }
-          : null
+        ? { tone: 'violet' as const, label: 'AI 深度解答' }
+        : { tone: 'amber' as const, label: '离线规则兜底' }
 
   return (
     <div className="w-full max-w-4xl">
@@ -132,8 +131,14 @@ function AssistantBubble({ message }: { message: ChatMessage }) {
       </div>
       <div className="rounded-2xl rounded-tl-md border border-slate-200 bg-slate-50/80 p-4">
         {message.intro ? (
-          <p className="text-[13px] leading-7 text-slate-700">
+          <p className="whitespace-pre-wrap text-[13px] leading-7 text-slate-700">
             {message.intro}
+          </p>
+        ) : null}
+
+        {message.fallbackReason ? (
+          <p className="mt-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[10px] leading-relaxed text-amber-700">
+            {message.fallbackReason}
           </p>
         ) : null}
 
@@ -272,20 +277,26 @@ export default function ChatPage() {
     setInput('')
     setTyping(true)
 
+    const history = messages
+      .filter((item) => item.id !== 'welcome' && item.source !== 'local' && item.intro)
+      .slice(-6)
+      .map((item) => ({ role: item.role, content: item.intro ?? '' }))
+
     try {
-      const reply: ChatWorkflow = await api.chat(text, contextId)
+      const reply: ChatWorkflow = await api.chat(text, contextId, history)
       counter.current += 1
       setMessages((prev) => [
         ...prev,
         {
           id: `a-${counter.current}`,
           role: 'assistant',
-          intro: reply.intro,
+          intro: reply.answer ?? reply.intro,
           sections: reply.sections,
           tools: reply.tool_trace,
           citations: reply.citations,
           source: 'server',
           llmUsed: reply.llm_used,
+          fallbackReason: reply.fallback_reason,
         },
       ])
       if (

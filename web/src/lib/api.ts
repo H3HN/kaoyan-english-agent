@@ -222,6 +222,8 @@ export interface ChatSection {
 
 export interface ChatWorkflow {
   intro: string
+  answer?: string
+  fallback_reason?: string
   sections: ChatSection[]
   tool_trace: ToolCall[]
   citations: Citation[]
@@ -577,12 +579,20 @@ export const api = {
       60000,
     ),
 
-  chat: (message: string, contextId: string) =>
+  chat: (
+    message: string,
+    contextId: string,
+    history?: { role: string; content: string }[],
+  ) =>
     request<ChatWorkflow>(
       '/workflow/chat',
       {
         method: 'POST',
-        body: JSON.stringify({ message, context_id: contextId }),
+        body: JSON.stringify({
+          message,
+          context_id: contextId,
+          history: history ?? [],
+        }),
       },
       60000,
     ),

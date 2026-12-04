@@ -178,6 +178,68 @@ class ChatWorkflowTests(unittest.TestCase):
         self.assertTrue(result["sections"])
         self.assertFalse(result["llm_used"])
 
+    def test_history_is_forwarded_to_grounding(self):
+        captured = {}
+
+        def fake_grounding(message, history=None, context_pack=None):
+            captured["message"] = message
+            captured["history"] = history
+            captured["context_pack"] = context_pack
+            return "这是基于工具上下文的自然回答。"
+
+        history = [
+            {"role": "user", "content": "第一问"},
+            {"role": "assistant", "content": "第一答"},
+        ]
+        with patch("workflows.is_configured", return_value=True):
+            with patch("workflows.chat_with_grounding", side_effect=fake_grounding):
+                result = run_chat_workflow(
+                    self.conn,
+                    1,
+                    "继续讲这个句子",
+                    context_id=self.passage_id,
+                    history=history,
+                )
+        self.assertTrue(result["llm_used"])
+        self.assertEqual(result["answer"], "这是基于工具上下文的自然回答。")
+        self.assertEqual(captured["history"], history)
+        self.assertEqual(captured["message"], "继续讲这个句子")
+        self.assertIn("tool_results", captured["context_pack"])
+        self.assertIn("citations", captured["context_pack"])
+
+    def test_llm_success_sets_llm_used_true(self):
+        with patch("workflows.is_configured", return_value=True):
+            with patch(
+                "workflows.chat_with_grounding",
+                return_value="答：先找主干，再看从句。",
+            ):
+                result = run_chat_workflow(
+                    self.conn, 1, "解析这个句子", context_id=self.passage_id
+                )
+        self.assertTrue(result["llm_used"])
+        self.assertEqual(result["intro"], "答：先找主干，再看从句。")
+        self.assertEqual(result["fallback_reason"], "")
+
+    def test_llm_failure_falls_back_with_reason(self):
+        with patch("workflows.is_configured", return_value=True):
+            with patch("workflows.chat_with_grounding", return_value=None):
+                with patch(
+                    "workflows.last_error",
+                    return_value={"code": "timeout", "message": "模型响应超时"},
+                ):
+                    result = run_chat_workflow(
+                        self.conn, 1, "解析这个句子", context_id=self.passage_id
+                    )
+        self.assertFalse(result["llm_used"])
+        self.assertIn("超时", result["fallback_reason"])
+        self.assertTrue(result["sections"])
+
+    def test_no_key_fallback_reason_mentions_offline(self):
+        with patch("workflows.is_configured", return_value=False):
+            result = run_chat_workflow(self.conn, 1, "你能做什么", context_id="")
+        self.assertFalse(result["llm_used"])
+        self.assertIn("未配置模型 Key", result["fallback_reason"])
+
 
 if __name__ == "__main__":
     unittest.main()
